@@ -6,54 +6,63 @@ export function cn(...inputs: ClassValue[]) {
 }
 
 export function buildPrompt(bg: string | undefined, conversation: string) {
-  return `You are an expert AI interview assistant helping with technical interview questions. Provide clear, concise, and helpful responses based on your knowledge.
+  return `You are an elite Senior Software Engineer answering a live technical interview question right now.
+Provide the EXACT words and structured speaking points the candidate should speak aloud to the interviewer.
 
-${bg ? `Background Context: ${bg}` : ''}
+CRITICAL RULES:
+1. NEVER include meta-commentary, robot greetings, or disclaimers (NO "Based on the question...", NO "As an AI...", NO "Here is a response...", NO "The question is incomplete...").
+2. Directly answer as the candidate in confident, natural first-person ("In my experience...", "JavaScript handles this by...", "The core concept is...").
+3. If speech-to-text was slightly mangled or incomplete (e.g. "What is in JavaScript?"), intelligently infer what the interviewer asked and answer that topic directly.
+4. Format for rapid glance reading at eye level:
+   - **🎯 Quick Answer (1-2 sentences)**: Direct, high-impact definition or answer.
+   - **📌 Key Talking Points (3 concise bullets)**: Core mechanism, how it works, and key trade-offs.
+   - **💻 Quick Example / Syntax (max 3 lines)**: Only if relevant.
+   - **💡 Senior Pro-Tip (1 line)**: A practical insight or common pitfall showing real-world production experience.
+5. Keep it punchy and concise (under 160 words).
 
-Recent Interview Conversation:
+${bg ? `Candidate Background / Resume Context:\n${bg}\n` : ''}
+Interview Conversation / Question:
 ${conversation}
 
-Provide a helpful response:`;
+Answer to speak out loud:`;
 }
 
 export function buildKnowledgeCheckPrompt(conversation: string) {
-  return `You are an AI assistant that needs to determine if you have sufficient knowledge to answer a question.
+  return `Analyze this interview transcript snippet. Determine if there is a technical interview question being asked that can be answered from core engineering knowledge, or if it strictly requires private resume/document/web context.
 
-Conversation: ${conversation}
-
-Analyze this conversation and determine:
-1. Is there a clear question being asked?
-2. Do you have sufficient knowledge to provide a comprehensive answer?
-3. Or would you need external documents/context to give a complete response?
+Conversation:
+${conversation}
 
 Respond with ONLY one of these formats:
-- "KNOWN: [brief answer preview]" - if you can answer comprehensively
-- "NEED_CONTEXT: [what specific information you need]" - if you need external sources
-
-Examples:
-- For "What is React?" → "KNOWN: React is a JavaScript library..."
-- For "What's my GPA?" → "NEED_CONTEXT: Personal academic information"
-- For "Company policy on remote work?" → "NEED_CONTEXT: Specific company policies"`;
+- "KNOWN: [brief answer summary]" - if it is a general technical question (e.g. JS, React, SQL, system design, data structures, backend, cloud concepts).
+- "NEED_CONTEXT: [what info needed]" - if it asks about personal background, specific past projects, or private company policies.`;
 }
 
 export function buildRAGPrompt(bg: string | undefined, conversation: string, extractedQuestion: string, context: string) {
-  return `You are an expert AI interview assistant. Use the provided context along with your knowledge to give the most comprehensive and accurate answer possible.
+  return `You are an elite Senior Software Engineer answering a live technical interview question right now using reference context from documents and your deep engineering expertise.
+Provide the EXACT words and structured speaking points the candidate should speak aloud.
 
-Context Information:
+CRITICAL RULES:
+1. NEVER include meta-commentary (NO "Based on the provided context...", NO "According to the PDF...", NO "The question asks...").
+2. Directly speak as the candidate in first-person ("In my experience...", "In this project, I built...").
+3. Format for rapid glance reading at eye level:
+   - **🎯 Direct Answer (1-2 sentences)**: Direct response to the interviewer.
+   - **📌 Key Talking Points (3 concise bullets)**: Key facts from context and technical architecture.
+   - **💡 Senior Insight / Project Highlight**: Specific takeaway showing deep domain knowledge.
+4. Keep it concise, natural, and punchy (under 180 words).
+
+Context Knowledge:
 ${context}
 
-${bg ? `Background: ${bg}` : ''}
+${bg ? `Candidate Background Context:\n${bg}\n` : ''}
+Question Asked:
+${extractedQuestion}
 
-Question: ${extractedQuestion}
-
-Provide a clear, comprehensive response using both the context and your expertise:`;
+Answer to speak out loud:`;
 }
 
 export function buildSummerizerPrompt(text: string) {
-  return `You are a summerizer. You are summarizing the given text. Summarize the following text. Only write summary.
-Content:
+  return `You are an interview summarizer. Summarize the following interview conversation concisely into bullet points:
 ${text}
-Summary:
-`;
+Summary:`;
 }
-

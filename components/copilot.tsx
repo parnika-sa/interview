@@ -12,12 +12,13 @@ import { PDFManager } from "@/components/PDFManager";
 import { PDFModal } from "@/components/PDFModal";
 import { transcriptionManager, ChatMessage } from "@/lib/transcriptionManager";
 import { ChatTranscription } from "@/components/ChatTranscription";
+import { Sparkles, Zap, Shield, FileText, RefreshCw, Eye, EyeOff, Bot } from "lucide-react";
 
 interface CopilotProps {
   addInSavedData: (data: HistoryData) => void;
 }
 
-// Custom hook to replace useCompletion
+// Custom hook for completion streaming
 function useGeminiCompletion(body: any) {
   const [completion, setCompletion] = useState<string>("");
   const [isLoading, setIsLoading] = useState<boolean>(false);
@@ -26,9 +27,10 @@ function useGeminiCompletion(body: any) {
   const [extractedQuestion, setExtractedQuestion] = useState<string>("");
   const [citations, setCitations] = useState<any[]>([]);
 
-  const handleSubmit = useCallback(async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!input.trim()) return;
+  const handleSubmit = useCallback(async (e?: React.FormEvent, customPrompt?: string) => {
+    if (e) e.preventDefault();
+    const promptToSubmit = (customPrompt !== undefined ? customPrompt : input).trim();
+    if (!promptToSubmit) return;
 
     setIsLoading(true);
     setError(null);
@@ -44,58 +46,46 @@ function useGeminiCompletion(body: any) {
         },
         body: JSON.stringify({
           ...body,
-          prompt: input,
+          prompt: promptToSubmit,
         }),
       });
 
       if (!response.ok) {
-        // Handle error responses (like 503 for overloaded API)
         if (response.status === 503) {
           const errorData = await response.json();
-          setCompletion("⚠️ AI service is temporarily unavailable. Please try again in a moment.");
-          
-          if (errorData.extractedQuestion) {
-            setExtractedQuestion(errorData.extractedQuestion);
-          }
-          if (errorData.citations && errorData.citations.length > 0) {
-            setCitations(errorData.citations);
-          }
+          setCompletion("⚠️ AI service is busy. Retrying in a moment...");
+          if (errorData.extractedQuestion) setExtractedQuestion(errorData.extractedQuestion);
+          if (errorData.citations) setCitations(errorData.citations);
           return;
         }
-        throw new Error(`HTTP error! status: ${response.status}`);
+        throw new Error(`HTTP error ${response.status}`);
       }
 
       const reader = response.body?.getReader();
       const decoder = new TextDecoder();
-
-      if (!reader) {
-        throw new Error("No response body");
-      }
+      if (!reader) throw new Error("No response stream");
 
       let result = "";
       let buffer = "";
       let isInSources = false;
-      
+
       while (true) {
         const { done, value } = await reader.read();
         if (done) break;
-        
+
         const chunk = decoder.decode(value, { stream: true });
         buffer += chunk;
-        
-        // Check for sources separator
+
         if (buffer.includes('---SOURCES---')) {
           const parts = buffer.split('---SOURCES---');
           const beforeSources = parts[0];
           const afterSources = parts[1] || '';
-          
-          // Process content before sources
+
           if (beforeSources && !isInSources) {
             result += beforeSources;
             setCompletion(result);
           }
-          
-          // Process sources
+
           isInSources = true;
           if (afterSources.trim()) {
             try {
@@ -106,16 +96,13 @@ function useGeminiCompletion(body: any) {
                   setExtractedQuestion(parsed.extractedQuestion);
                 }
               }
-            } catch (e) {
-              // Continue processing
-            }
+            } catch (e) {}
           }
           buffer = '';
           continue;
         }
-        
+
         if (!isInSources) {
-          // Process normal response text
           result += chunk;
           setCompletion(result);
         }
@@ -148,149 +135,73 @@ export function Copilot({ addInSavedData }: CopilotProps) {
   const [transcribedText, setTranscribedText] = useState<string>("");
   const [flag, setFlag] = useState<FLAGS>(FLAGS.COPILOT);
   const [bg, setBg] = useState<string>("");
-  const [lastAddedText, setLastAddedText] = useState<string>("");
   const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
   const [showChatView, setShowChatView] = useState<boolean>(true);
-  const [stealthMode, setStealthMode] = useState<boolean>(false); // Stealth mode state
+  const [stealthMode, setStealthMode] = useState<boolean>(false);
+  const [autoProcess, setAutoProcess] = useState<boolean>(true);
+  const [modelProvider, setModelProvider] = useState<'groq' | 'claude'>('groq');
+  const [activeTab, setActiveTab] = useState<string>("transcription");
+  const [isCopied, setIsCopied] = useState(false);
+
   const [pdfModal, setPdfModal] = useState<{
-    isOpen: boolean, 
-    filename: string, 
-    page?: number, 
-    citation?: any
+    isOpen: boolean;
+    filename: string;
+    page?: number;
+    citation?: any;
   }>({
     isOpen: false,
     filename: '',
     page: undefined,
-    citation: undefined
+    citation: undefined,
   });
+
+  const inputRef = useRef(transcribedText);
+  inputRef.current = transcribedText;
+
+  const autoProcessTimerRef = useRef<NodeJS.Timeout | null>(null);
+  const lastProcessedTextRef = useRef<string>("");
 
   const { completion, stop, isLoading, error, setInput, handleSubmit, extractedQuestion, citations } =
     useGeminiCompletion({
       bg,
       flag,
+      modelProvider,
     });
 
-  const handleFlag = useCallback((checked: boolean) => {
-    if (!checked) {
-      setFlag(FLAGS.SUMMERIZER);
-    } else {
-      setFlag(FLAGS.COPILOT);
-    }
-  }, []);
-
-  const formRef = useRef<HTMLFormElement>(null);
-  const handleKeyDown = useCallback((event: KeyboardEvent) => {
-    if (event.ctrlKey) {
-      switch (event.key) {
-        case "Enter":
-          event.preventDefault();
-          if (formRef.current) {
-            const submitEvent = new Event("submit", {
-              cancelable: true,
-              bubbles: true,
-            });
-            formRef.current.dispatchEvent(submitEvent);
-          }
-          break;
-        case "s":
-          event.preventDefault();
-          setFlag(FLAGS.SUMMERIZER);
-          break;
-        case "c":
-          event.preventDefault();
-          setFlag(FLAGS.COPILOT);
-          break;
-      }
-    }
-  }, []);
-
-  useEffect(() => {
-    window.addEventListener("keydown", handleKeyDown);
-    return () => {
-      window.removeEventListener("keydown", handleKeyDown);
-    };
-  }, [handleKeyDown]);
-
-  // Update chat messages periodically
+  // Keep chat messages synced
   useEffect(() => {
     const interval = setInterval(() => {
       setChatMessages(transcriptionManager.getMessages());
     }, 500);
-
     return () => clearInterval(interval);
   }, []);
 
-  const addTextinTranscription = (text: string, speaker: 'user' | 'system' | 'external' = 'external') => {
-    // Use the transcription manager to format and prevent duplicates
+  // Handle incoming transcription + AUTO PROCESS
+  const addTextinTranscription = useCallback((text: string, speaker: 'user' | 'system' | 'external' = 'external') => {
     const formattedText = transcriptionManager.formatWithTimestamp(text);
-    
-    setInput((prev) => prev + formattedText);
-    setTranscribedText((prev) => prev + formattedText);
-    setLastAddedText(text); // Keep track for additional safety
-    
-    // Update chat messages from transcription manager
+    const updatedFullText = (inputRef.current + " " + text).trim();
+
+    setInput((prev) => (prev ? prev + "\n" + formattedText : formattedText));
+    setTranscribedText(updatedFullText);
     setChatMessages(transcriptionManager.getMessages());
-  };
 
-  const addSpeakerLabel = (speaker: string) => {
-    const label = `\n\n--- ${speaker} ---\n`;
-    setInput((prev) => prev + label);
-    setTranscribedText((prev) => prev + label);
-  };
-  
-  const openPDFModal = (filename: string, page?: number, citation?: any) => {
-    setPdfModal({
-      isOpen: true,
-      filename,
-      page,
-      citation
-    });
-  };
+    // Auto-Process Debounce (1.5 seconds silence after speech)
+    if (autoProcess) {
+      if (autoProcessTimerRef.current) {
+        clearTimeout(autoProcessTimerRef.current);
+      }
 
-  const closePDFModal = () => {
-    setPdfModal({
-      isOpen: false,
-      filename: '',
-      page: undefined,
-      citation: undefined
-    });
-  };
-  const handleTranscriptionChange = (
-    e: React.ChangeEvent<HTMLTextAreaElement>,
-  ) => {
-    setInput(e.target.value);
-    setTranscribedText(e.target.value);
-  };
-
-  const clearTranscriptionChange = () => {
-    setInput("");
-    setTranscribedText("");
-    setLastAddedText(""); // Reset duplicate prevention
-    transcriptionManager.reset(); // Reset transcription manager
-    setChatMessages([]); // Clear chat messages
-  };
-
-  useEffect(() => {
-    const savedBg = localStorage.getItem("bg");
-    if (savedBg) {
-      setBg(savedBg);
+      autoProcessTimerRef.current = setTimeout(() => {
+        const textToProcess = inputRef.current.trim();
+        // Only trigger if text has at least 3 words and changed from last run
+        if (textToProcess.split(' ').length >= 3 && textToProcess !== lastProcessedTextRef.current) {
+          lastProcessedTextRef.current = textToProcess;
+          console.log('⚡ Auto-triggering AI answer for:', textToProcess);
+          handleSubmit(undefined, textToProcess);
+        }
+      }, 1500);
     }
-  }, []);
-
-  useEffect(() => console.log(flag), [flag]);
-
-  useEffect(() => {
-    if (!bg) return;
-    localStorage.setItem("bg", bg);
-  }, [bg]);
-
-  const handleSave = () => {
-    addInSavedData({
-      createdAt: new Date().toISOString(),
-      data: completion,
-      tag: flag === FLAGS.COPILOT ? "AI Mode" : "Summerizer",
-    });
-  };
+  }, [autoProcess, handleSubmit, setInput]);
 
   // Keyboard shortcut: Ctrl+Shift+C to toggle stealth mode
   useEffect(() => {
@@ -298,381 +209,325 @@ export function Copilot({ addInSavedData }: CopilotProps) {
       if (e.ctrlKey && e.shiftKey && e.code === 'KeyC') {
         setStealthMode((prev) => !prev);
       }
+      if (e.ctrlKey && e.key === 'Enter') {
+        e.preventDefault();
+        handleSubmit(undefined, transcribedText);
+      }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, []);
+  }, [handleSubmit, transcribedText]);
 
-  // Stealth mode UI: show only a small floating button to restore
+  const clearTranscriptionChange = () => {
+    setInput("");
+    setTranscribedText("");
+    lastProcessedTextRef.current = "";
+    transcriptionManager.reset();
+    setChatMessages([]);
+  };
+
+  const handleCopy = () => {
+    if (!completion) return;
+    navigator.clipboard.writeText(completion);
+    setIsCopied(true);
+    setTimeout(() => setIsCopied(false), 2000);
+  };
+
+  const handleSave = () => {
+    if (!completion) return;
+    addInSavedData({
+      createdAt: new Date().toISOString(),
+      data: completion,
+      tag: modelProvider === 'claude' ? "Claude 3.5" : "Groq Fast",
+    });
+  };
+
+  // Stealth mode overlay button
   if (stealthMode) {
     return (
       <button
         style={{
           position: 'fixed',
-          bottom: 24,
-          right: 24,
+          top: 16,
+          right: 16,
           zIndex: 9999,
-          background: '#222',
-          color: '#fff',
-          borderRadius: '50%',
-          width: 48,
-          height: 48,
-          boxShadow: '0 2px 8px rgba(0,0,0,0.2)',
-          border: 'none',
+          background: '#0f172a',
+          color: '#38bdf8',
+          borderRadius: '9999px',
+          padding: '8px 16px',
+          border: '1px solid #334155',
           cursor: 'pointer',
+          boxShadow: '0 4px 12px rgba(0,0,0,0.3)',
         }}
-        title="Show Copilot (Ctrl+Shift+C)"
+        title="Restore Copilot (Ctrl+Shift+C)"
         onClick={() => setStealthMode(false)}
       >
-        🕵️
+        🕵️ Stealth Mode Active
       </button>
     );
   }
 
-  // Add a toggle button for stealth mode in the main UI (for interviewer only)
+  // Derive active question to display
+  const displayQuestion = extractedQuestion || (chatMessages.length > 0 ? chatMessages[chatMessages.length - 1].text : "");
+
   return (
-    <div style={{ position: 'relative' }}>
-      <button
-        style={{
-          position: 'absolute',
-          top: 12,
-          right: 12,
-          zIndex: 1000,
-          background: stealthMode ? '#222' : '#eee',
-          color: stealthMode ? '#fff' : '#222',
-          border: '1px solid #ccc',
-          borderRadius: 8,
-          padding: '4px 12px',
-          fontSize: 14,
-          cursor: 'pointer',
-        }}
-        onClick={() => setStealthMode((prev) => !prev)}
-        title="Toggle Stealth Mode (Ctrl+Shift+C)"
-      >
-        {stealthMode ? 'Exit Stealth' : 'Stealth Mode'}
-      </button>
-
-      <div className="space-y-6">
-        {/* Header Section */}
-        <div className="px-2 py-2">
-          <div className="flex items-center justify-between">
-            <div className="flex items-center space-x-3">
-              <div className="w-8 h-8 bg-blue-600 rounded-lg flex items-center justify-center">
-                <span className="text-white text-lg">🤖</span>
-              </div>
-              <div>
-                <h2 className="text-xl font-bold text-gray-800 font-poppins">
-                  AI Interview Assistant
-                </h2>
-                <p className="text-sm text-gray-600">Real-time interview support with RAG technology</p>
-              </div>
+    <div className="max-w-6xl mx-auto space-y-4">
+      {/* TOP HUD / CONTROL BAR */}
+      <header className="bg-slate-900 text-white rounded-xl p-3 px-4 shadow-md border border-slate-800 flex flex-wrap items-center justify-between gap-3">
+        {/* Brand & Status */}
+        <div className="flex items-center gap-3">
+          <div className="w-8 h-8 rounded-lg bg-blue-600 flex items-center justify-center font-bold text-white shadow-sm">
+            AI
+          </div>
+          <div>
+            <div className="flex items-center gap-2">
+              <h1 className="text-base font-semibold text-slate-100">Live Interview Teleprompter</h1>
+              <span className="flex items-center gap-1 text-[11px] bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 px-2 py-0.5 rounded-full font-medium">
+                <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse"></span>
+                Meet Audio
+              </span>
             </div>
-            {error && (
-              <div className="bg-red-100 px-3 py-2">
-                <p className="text-red-700 text-sm font-medium">⚠️ {error.message}</p>
-              </div>
-            )}
+            <p className="text-[11px] text-slate-400">Eye-level HUD for real-time interview answers</p>
           </div>
         </div>
 
-        {/* Main Content */}
-        <div className="px-2">
-          <div className="grid gap-6 md:grid-cols-2">
-          <div className="grid gap-1.5">
-            <RecorderTranscriber
-              addTextinTranscription={addTextinTranscription}
-            />
-            
-            {/* PDF Manager */}
-            <div className="mt-4">
-              <PDFManager />
-            </div>
-          </div>
-
-          <div className="grid gap-1.5 my-2">
-            <div className="flex items-center justify-between">
-              <Label htmlFor="transcription" className="text-green-800">
-                Transcription
-              </Label>
-              <div className="flex items-center gap-2">
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  className="text-xs h-7"
-                  onClick={() => setShowChatView(!showChatView)}
-                >
-                  {showChatView ? "📝 Text View" : "💬 Chat View"}
-                </Button>
-                <button
-                  type="button"
-                  className="text-xs text-red-500 hover:text-red-800 underline"
-                  onClick={clearTranscriptionChange}
-                >
-                  clear
-                </button>
-              </div>
-            </div>
-            
-            {showChatView ? (
-              <div className="h-[300px]">
-                <ChatTranscription 
-                  messages={chatMessages}
-                  onClear={clearTranscriptionChange}
-                  className="h-full"
-                />
-              </div>
-            ) : (
-              <>
-                <Textarea
-                  id="transcription"
-                  className="h-[200px] min-h-[200px] mt-2"
-                  placeholder="Your transcribed text will appear here. Use the buttons below to mark who is speaking."
-                  value={transcribedText}
-                  onChange={handleTranscriptionChange}
-                />
-                <div className="flex gap-2 mt-2">
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    className="text-xs h-7 bg-blue-50 hover:bg-blue-100 text-blue-700"
-                    onClick={() => addSpeakerLabel("INTERVIEWER")}
-                  >
-                    Mark as Interviewer
-                  </Button>
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    className="text-xs h-7 bg-green-50 hover:bg-green-100 text-green-700"
-                    onClick={() => addSpeakerLabel("ME")}
-                  >
-                    Mark as Me
-                  </Button>
-                </div>
-              </>
-            )}
-          </div>
-        </div>
-          {/* Control Section */}
-          <div className="px-2 py-4">
-            <form
-              ref={formRef}
-              onSubmit={handleSubmit}
-              className="flex items-center justify-center gap-4"
+        {/* Quick Toggles */}
+        <div className="flex items-center gap-3 flex-wrap">
+          {/* Model Switcher */}
+          <div className="flex items-center bg-slate-800 rounded-lg p-1 border border-slate-700 text-xs">
+            <button
+              type="button"
+              onClick={() => setModelProvider('groq')}
+              className={`px-2.5 py-1 rounded-md font-medium transition-all ${
+                modelProvider === 'groq'
+                  ? 'bg-blue-600 text-white shadow-sm'
+                  : 'text-slate-400 hover:text-slate-200'
+              }`}
             >
-              <div className="flex items-center justify-center px-4 py-2">
-                <Label className="text-gray-700 font-medium text-sm">
-                  Summarizer
-                  <span className="text-xs text-gray-500 ml-1">(Ctrl + S)</span>
-                </Label>
-                <Switch
-                  className="data-[state=checked]:bg-indigo-600 data-[state=unchecked]:bg-gray-300 mx-3"
-                  onCheckedChange={handleFlag}
-                  defaultChecked
-                  checked={flag === FLAGS.COPILOT}
-                />
-                <Label className="text-gray-700 font-medium text-sm">
-                  AI Mode
-                  <span className="text-xs text-gray-500 ml-1">(Ctrl + C)</span>
-                </Label>
-              </div>
-
-              <Button
-                className="h-10 px-8 bg-blue-600 hover:bg-blue-700 text-white font-medium transition-colors"
-                size="sm"
-                variant="outline"
-                disabled={isLoading}
-                type="submit"
-              >
-                {isLoading ? (
-                  <div className="flex items-center justify-center gap-2">
-                    <div className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin"></div>
-                    <span>Generating...</span>
-                  </div>
-                ) : (
-                  <div className="flex items-center justify-center">
-                    <span>Process</span>
-                    <span className="text-xs text-blue-200 ml-2">(Ctrl + Enter)</span>
-                  </div>
-                )}
-              </Button>
-            </form>
+              ⚡ Groq (Fast)
+            </button>
+            <button
+              type="button"
+              onClick={() => setModelProvider('claude')}
+              className={`px-2.5 py-1 rounded-md font-medium transition-all ${
+                modelProvider === 'claude'
+                  ? 'bg-purple-600 text-white shadow-sm'
+                  : 'text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              🧠 Claude 3.5
+            </button>
           </div>
 
-          {/* Results Section */}
-          <div className="px-2 pb-6">
-            {/* Extracted Question Display */}
-            {extractedQuestion && (
-              <div className="mb-6 p-4 bg-blue-50 border border-blue-200">
-                <div className="flex items-center gap-3 mb-3">
-                  <div className="p-2 bg-blue-500">
-                    <span className="text-white text-lg">❓</span>
-                  </div>
-                  <div>
-                    <h3 className="text-sm font-semibold text-blue-800">Question Detected</h3>
-                    <p className="text-xs text-blue-600">AI extracted this question from your conversation</p>
-                  </div>
-                </div>
-                <p className="text-base text-blue-900 font-medium italic bg-white p-3 border border-blue-200">
-                  &ldquo;{extractedQuestion}&rdquo;
-                </p>
-              </div>
-            )}
+          {/* Auto Process Toggle */}
+          <div className="flex items-center gap-2 bg-slate-800 px-3 py-1.5 rounded-lg border border-slate-700">
+            <span className="text-xs font-medium text-slate-300">Auto Answer</span>
+            <Switch
+              checked={autoProcess}
+              onCheckedChange={setAutoProcess}
+              className="data-[state=checked]:bg-emerald-600 scale-90"
+            />
+          </div>
 
-            {/* AI Response */}
-            {completion && (
-              <>
-                <div className="flex items-center justify-between mb-4">
-                  <div className="flex items-center gap-2">
-                    <div className="w-6 h-6 bg-green-500 flex items-center justify-center">
-                      <span className="text-white text-xs">✓</span>
-                    </div>
-                    <h3 className="text-lg font-semibold text-gray-800">AI Response</h3>
-                    {flag === FLAGS.COPILOT && (
-                      <span className="text-xs text-gray-500 bg-gray-100 px-2 py-1">
-                        🤖 RAG-powered
-                      </span>
-                    )}
-                  </div>
-                  <button
-                    type="button"
-                    className="text-sm text-indigo-600 hover:text-indigo-800 font-medium underline"
-                    onClick={handleSave}
-                  >
-                    Save Response
-                  </button>
-                </div>
-                <div className="bg-gray-50 p-6 border border-gray-200">
-                  <div className="whitespace-pre-wrap text-gray-800 leading-relaxed">{completion}</div>
-                </div>
-              </>
-            )}
+          {/* Action buttons */}
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => setStealthMode(true)}
+            className="text-xs h-8 bg-slate-800 border-slate-700 text-slate-300 hover:bg-slate-700 hover:text-white"
+            title="Hide window (Ctrl+Shift+C)"
+          >
+            <EyeOff className="w-3.5 h-3.5 mr-1" />
+            Stealth
+          </Button>
+        </div>
+      </header>
 
-          {/* Citations with Enhanced Context Information */}
+      {/* EYE-LEVEL HERO SECTION: QUESTION & INSTANT SPEAKING POINTS */}
+      <section className="bg-slate-950 border border-slate-800 rounded-2xl p-5 shadow-2xl space-y-4">
+        {/* Active Question Bar */}
+        <div className="bg-slate-900 border border-slate-800 rounded-xl p-3.5 flex items-start gap-3">
+          <div className="mt-0.5 w-6 h-6 rounded-md bg-blue-500/20 text-blue-400 flex items-center justify-center font-bold text-xs flex-shrink-0">
+            Q
+          </div>
+          <div className="flex-1 min-w-0">
+            <div className="flex items-center justify-between mb-1">
+              <span className="text-[11px] font-semibold uppercase tracking-wider text-blue-400">
+                Latest Interviewer Question
+              </span>
+              {isLoading && (
+                <span className="flex items-center gap-1.5 text-xs text-amber-400 font-medium">
+                  <RefreshCw className="w-3 h-3 animate-spin" />
+                  Generating Answer...
+                </span>
+              )}
+            </div>
+            <p className="text-base text-slate-100 font-medium leading-snug">
+              {displayQuestion ? `"${displayQuestion}"` : "Waiting for interviewer to ask a question..."}
+            </p>
+          </div>
+        </div>
+
+        {/* AI Answer Teleprompter Box */}
+        <div className="bg-slate-900/90 border border-slate-800 rounded-xl p-5 min-h-[220px] max-h-[360px] overflow-y-auto">
+          <div className="flex items-center justify-between border-b border-slate-800 pb-3 mb-3">
+            <div className="flex items-center gap-2">
+              <Sparkles className="w-4 h-4 text-emerald-400" />
+              <span className="text-xs font-semibold uppercase tracking-wider text-emerald-400">
+                Speaking Points (What to Say)
+              </span>
+              <span className="text-[10px] text-slate-500 bg-slate-800 px-2 py-0.5 rounded">
+                Eye-Level Teleprompter
+              </span>
+            </div>
+            <div className="flex items-center gap-2">
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={handleCopy}
+                disabled={!completion}
+                className="h-7 text-xs text-slate-400 hover:text-slate-100 hover:bg-slate-800"
+              >
+                {isCopied ? "✓ Copied" : "Copy"}
+              </Button>
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={handleSave}
+                disabled={!completion}
+                className="h-7 text-xs text-slate-400 hover:text-slate-100 hover:bg-slate-800"
+              >
+                Save
+              </Button>
+            </div>
+          </div>
+
+          {/* Render Answer */}
+          {completion ? (
+            <div className="prose prose-invert max-w-none text-slate-200 text-[15px] leading-relaxed space-y-2">
+              <ReactMarkdown>{completion}</ReactMarkdown>
+            </div>
+          ) : (
+            <div className="flex flex-col items-center justify-center py-10 text-slate-500 space-y-2 text-center">
+              <Bot className="w-8 h-8 opacity-40 text-slate-400" />
+              <p className="text-sm">Speak into Google Meet or type below. Answer points will stream here at eye level.</p>
+              <p className="text-xs text-slate-600">No scrolling needed — answers stay right next to your webcam.</p>
+            </div>
+          )}
+
+          {/* Citations Preview if available */}
           {citations && citations.length > 0 && (
-            <div className="mt-4 p-4 bg-gradient-to-r from-yellow-50 to-amber-50 border border-yellow-200 rounded-lg shadow-sm">
-              <div className="flex items-center gap-3 mb-4">
-                <div className="p-2 bg-yellow-100 rounded-full">
-                  <span className="text-lg">📚</span>
-                </div>
-                <div>
-                  <h4 className="text-sm font-semibold text-yellow-800">Sources & Citations</h4>
-                  <p className="text-xs text-yellow-600">Found {citations.length} relevant source{citations.length > 1 ? 's' : ''}</p>
-                </div>
-              </div>
-              
-              <div className="space-y-4">
-                {citations.map((citation, index) => (
-                  <div key={index} className="bg-white p-4 rounded-lg border border-yellow-100 shadow-sm">
-                    <div className="flex items-start gap-3">
-                      <div className="bg-yellow-100 text-yellow-800 text-xs font-bold rounded-full w-6 h-6 flex items-center justify-center flex-shrink-0">
-                        {index + 1}
-                      </div>
-                      <div className="flex-1 min-w-0">
-                        {/* Source Header */}
-                        <div className="flex items-center gap-2 mb-2 flex-wrap">
-                          <div className="flex items-center gap-2">
-                            {citation.sourceType === 'pdf' ? (
-                              <span className="inline-flex items-center px-2 py-1 bg-blue-100 text-blue-800 text-xs font-medium rounded-full">
-                                📄 PDF
-                              </span>
-                            ) : (
-                              <span className="inline-flex items-center px-2 py-1 bg-green-100 text-green-800 text-xs font-medium rounded-full">
-                                🌐 Web
-                              </span>
-                            )}
-                            
-                            <span className="font-medium text-gray-800 text-sm truncate">
-                              {citation.filename || citation.source}
-                            </span>
-                          </div>
-                          
-                          {/* Page Information for PDFs */}
-                          {citation.sourceType === 'pdf' && citation.pageRange && (
-                            <span className="inline-flex items-center px-2 py-1 bg-purple-100 text-purple-800 text-xs font-medium rounded-full">
-                              📖 {citation.pageRange}
-                            </span>
-                          )}
-                          
-                          {/* Relevance Score */}
-                          <span className="inline-flex items-center px-2 py-1 bg-gray-100 text-gray-700 text-xs font-medium rounded-full">
-                            {Math.round(citation.score * 100)}% relevant
-                          </span>
-                        </div>
-                        
-                        {/* Content Preview */}
-                        <div className="mb-3">
-                          <p className="text-sm text-gray-700 leading-relaxed">
-                            {citation.contextSnippet || citation.content.substring(0, 200)}
-                            {(citation.content.length > 200 && !citation.contextSnippet) ? "..." : ""}
-                          </p>
-                        </div>
-                        
-                        {/* Action Buttons */}
-                        <div className="flex items-center gap-2 flex-wrap">
-                          {citation.url && citation.sourceType === 'web' && (
-                            <a 
-                              href={citation.url} 
-                              target="_blank" 
-                              rel="noopener noreferrer"
-                              className="inline-flex items-center gap-1 px-3 py-1 bg-blue-50 text-blue-700 hover:bg-blue-100 text-xs font-medium rounded-md border border-blue-200 transition-colors"
-                            >
-                              🔗 View Source
-                            </a>
-                          )}
-                          
-                          {citation.sourceType === 'pdf' && citation.filename && citation.page && (
-                            <button
-                              onClick={() => openPDFModal(citation.filename, citation.page, citation)}
-                              className="inline-flex items-center gap-1 px-3 py-1 bg-purple-50 text-purple-700 hover:bg-purple-100 text-xs font-medium rounded-md border border-purple-200 transition-colors"
-                            >
-                              📖 Open Page {citation.page}
-                            </button>
-                          )}
-                          
-                          {/* Show additional pages if it's a range */}
-                          {citation.sourceType === 'pdf' && citation.startPage && citation.endPage && citation.startPage !== citation.endPage && (
-                            <span className="text-xs text-gray-500">
-                              Content spans {citation.endPage - citation.startPage + 1} page{citation.endPage - citation.startPage > 0 ? 's' : ''}
-                            </span>
-                          )}
-                        </div>
-                      </div>
-                    </div>
-                  </div>
-                ))}
-              </div>
-              
-              {/* Summary Footer */}
-              <div className="mt-4 pt-3 border-t border-yellow-200">
-                <div className="text-xs text-yellow-700 flex items-center gap-4">
-                  <span>
-                    📄 PDF Sources: {citations.filter(c => c.sourceType === 'pdf').length}
-                  </span>
-                  <span>
-                    🌐 Web Sources: {citations.filter(c => c.sourceType === 'web').length}
-                  </span>
-                  <span>
-                    📊 Avg. Relevance: {Math.round(citations.reduce((sum, c) => sum + c.score, 0) / citations.length * 100)}%
-                  </span>
-                </div>
-              </div>
+            <div className="mt-4 pt-3 border-t border-slate-800 flex items-center gap-2 text-xs text-amber-400/90">
+              <span>📚 Sources used:</span>
+              {citations.map((c, i) => (
+                <span key={i} className="bg-amber-950/40 border border-amber-800/40 px-2 py-0.5 rounded text-[11px] text-amber-300">
+                  {c.filename || c.source} {c.page ? `(p.${c.page})` : ''}
+                </span>
+              ))}
             </div>
           )}
         </div>
-        </div>
+      </section>
 
-        {/* PDF Modal */}
-        <PDFModal
-          isOpen={pdfModal.isOpen}
-          onClose={closePDFModal}
-          filename={pdfModal.filename}
-          page={pdfModal.page}
-          citation={pdfModal.citation}
-        />
-      </div>
+      {/* LOWER SECTION: TABS FOR TRANSCRIPTION, RECORDER & RESUME */}
+      <section className="bg-white rounded-xl border border-slate-200 shadow-sm p-4">
+        <div className="w-full">
+          <div className="flex items-center justify-between border-b border-slate-100 pb-3 mb-3 flex-wrap gap-2">
+            <div className="flex items-center gap-1 bg-slate-100 p-1 rounded-lg">
+              <button
+                type="button"
+                onClick={() => setActiveTab("transcription")}
+                className={`px-3 py-1.5 rounded-md text-xs font-medium transition-all ${
+                  activeTab === "transcription"
+                    ? "bg-white text-slate-900 shadow-sm"
+                    : "text-slate-600 hover:text-slate-900"
+                }`}
+              >
+                💬 Live Captions ({chatMessages.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveTab("setup")}
+                className={`px-3 py-1.5 rounded-md text-xs font-medium transition-all ${
+                  activeTab === "setup"
+                    ? "bg-white text-slate-900 shadow-sm"
+                    : "text-slate-600 hover:text-slate-900"
+                }`}
+              >
+                🎙️ Audio & Screen Setup
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveTab("resume")}
+                className={`px-3 py-1.5 rounded-md text-xs font-medium transition-all ${
+                  activeTab === "resume"
+                    ? "bg-white text-slate-900 shadow-sm"
+                    : "text-slate-600 hover:text-slate-900"
+                }`}
+              >
+                📄 Resume & PDF
+              </button>
+            </div>
+
+            {/* Manual Controls */}
+            <div className="flex items-center gap-2">
+              <Button
+                size="sm"
+                onClick={() => handleSubmit(undefined, transcribedText)}
+                disabled={isLoading || !transcribedText.trim()}
+                className="bg-blue-600 hover:bg-blue-700 text-white text-xs h-8 px-4"
+              >
+                {isLoading ? "Generating..." : "Process Question (Ctrl+Enter)"}
+              </Button>
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={clearTranscriptionChange}
+                className="text-xs h-8 text-slate-600"
+              >
+                Clear
+              </Button>
+            </div>
+          </div>
+
+          {/* TAB 1: Live Captions */}
+          {activeTab === "transcription" && (
+            <div className="h-[220px]">
+              <ChatTranscription
+                messages={chatMessages}
+                onClear={clearTranscriptionChange}
+                className="h-full rounded-lg border border-slate-200 bg-slate-50"
+              />
+            </div>
+          )}
+
+          {/* TAB 2: Audio & Screen Share Setup */}
+          {activeTab === "setup" && (
+            <div className="p-3 bg-slate-50 rounded-lg border border-slate-200">
+              <RecorderTranscriber addTextinTranscription={addTextinTranscription} />
+            </div>
+          )}
+
+          {/* TAB 3: Resume / PDF Manager */}
+          {activeTab === "resume" && (
+            <div className="p-3 bg-slate-50 rounded-lg border border-slate-200">
+              <p className="text-xs text-slate-600 mb-3">
+                Upload your Resume or Interview prep notes. The RAG agent will query this knowledge base when specific questions are asked.
+              </p>
+              <PDFManager />
+            </div>
+          )}
+        </div>
+      </section>
+
+      {/* PDF Modal if clicked */}
+      <PDFModal
+        isOpen={pdfModal.isOpen}
+        onClose={() => setPdfModal({ isOpen: false, filename: '' })}
+        filename={pdfModal.filename}
+        page={pdfModal.page}
+        citation={pdfModal.citation}
+      />
     </div>
   );
 }

@@ -1,19 +1,20 @@
 import Anthropic from '@anthropic-ai/sdk';
 
-// Initialize Claude/Anthropic client
-const anthropic = new Anthropic({
-  apiKey: process.env.ANTHROPIC_API_KEY,
-});
+export const CLAUDE_MODEL = process.env.CLAUDE_MODEL || 'claude-3-5-sonnet-20241022';
 
-export default anthropic;
+export function getAnthropicClient() {
+  const apiKey = process.env.ANTHROPIC_API_KEY;
+  if (!apiKey) {
+    throw new Error('ANTHROPIC_API_KEY is not configured in .env.local');
+  }
+  return new Anthropic({ apiKey });
+}
 
-export const CLAUDE_MODEL = 'claude-3-5-sonnet-20241022';
-
-// Helper function for Claude streaming responses
-export async function streamClaude(prompt: string) {
-  const stream = await anthropic.messages.create({
-    max_tokens: 4000,
-    model: CLAUDE_MODEL,
+export async function streamClaude(prompt: string, model: string = CLAUDE_MODEL) {
+  const client = getAnthropicClient();
+  const stream = await client.messages.create({
+    max_tokens: 2000,
+    model: model,
     messages: [
       {
         role: 'user',

@@ -36,7 +36,7 @@ export default function RecorderTranscriber({
   const [systemAudioStream, setSystemAudioStream] = useState<MediaStream | null>();
   const [screenVideoStream, setScreenVideoStream] = useState<MediaStream | null>();
   const [isMicEnabled, setIsMicEnabled] = useState(false);
-  const [isPreviewMinimized, setIsPreviewMinimized] = useState(false);
+  const [isPreviewMinimized, setIsPreviewMinimized] = useState(true);
   const [videoLoaded, setVideoLoaded] = useState(false);
   const videoRef = useRef<HTMLVideoElement>(null);
 
