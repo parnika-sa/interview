@@ -142,6 +142,7 @@ export function Copilot({ addInSavedData }: CopilotProps) {
   const [modelProvider, setModelProvider] = useState<'groq' | 'claude'>('groq');
   const [activeTab, setActiveTab] = useState<string>("transcription");
   const [isCopied, setIsCopied] = useState(false);
+  const [manualQuestion, setManualQuestion] = useState<string>("");
 
   const [pdfModal, setPdfModal] = useState<{
     isOpen: boolean;
@@ -366,6 +367,36 @@ export function Copilot({ addInSavedData }: CopilotProps) {
               {displayQuestion ? `"${displayQuestion}"` : "Waiting for interviewer to ask a question..."}
             </p>
           </div>
+        </div>
+
+        {/* Quick Offline / Manual Question Input */}
+        <div className="flex items-center gap-2">
+          <input
+            type="text"
+            placeholder="Type a question to test offline (e.g. What is closure in JavaScript?)..."
+            value={manualQuestion}
+            onChange={(e) => setManualQuestion(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && manualQuestion.trim()) {
+                handleSubmit(undefined, manualQuestion);
+                setManualQuestion("");
+              }
+            }}
+            className="flex-1 bg-slate-900 border border-slate-700/80 rounded-lg px-3.5 py-2 text-sm text-slate-100 placeholder-slate-500 focus:outline-none focus:border-blue-500 transition-colors shadow-inner"
+          />
+          <Button
+            size="sm"
+            onClick={() => {
+              if (manualQuestion.trim()) {
+                handleSubmit(undefined, manualQuestion);
+                setManualQuestion("");
+              }
+            }}
+            disabled={isLoading || !manualQuestion.trim()}
+            className="bg-blue-600 hover:bg-blue-700 text-white text-xs h-9 px-4 rounded-lg font-medium shadow-sm"
+          >
+            {isLoading ? "Thinking..." : "Ask AI ↵"}
+          </Button>
         </div>
 
         {/* AI Answer Teleprompter Box */}
