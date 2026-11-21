@@ -1,7 +1,6 @@
 "use client";
 import ReactMarkdown from "react-markdown";
 import { Label } from "@/components/ui/label";
-import { Textarea } from "@/components/ui/textarea";
 import { Button } from "@/components/ui/button";
 import RecorderTranscriber from "@/components/recorder";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -12,7 +11,7 @@ import { PDFManager } from "@/components/PDFManager";
 import { PDFModal } from "@/components/PDFModal";
 import { transcriptionManager, ChatMessage } from "@/lib/transcriptionManager";
 import { ChatTranscription } from "@/components/ChatTranscription";
-import { Sparkles, Zap, Shield, FileText, RefreshCw, Eye, EyeOff, Bot } from "lucide-react";
+import { Sparkles, RefreshCw, EyeOff, Check, Copy, Bookmark, MessageSquare, Mic, FileText, ArrowRight } from "lucide-react";
 
 interface CopilotProps {
   addInSavedData: (data: HistoryData) => void;
@@ -136,11 +135,10 @@ export function Copilot({ addInSavedData }: CopilotProps) {
   const [flag, setFlag] = useState<FLAGS>(FLAGS.COPILOT);
   const [bg, setBg] = useState<string>("");
   const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
-  const [showChatView, setShowChatView] = useState<boolean>(true);
   const [stealthMode, setStealthMode] = useState<boolean>(false);
   const [autoProcess, setAutoProcess] = useState<boolean>(true);
-  const [modelProvider, setModelProvider] = useState<'groq' | 'claude'>('groq');
-  const [activeTab, setActiveTab] = useState<string>("transcription");
+  const [modelProvider, setModelProvider] = useState<'groq' | 'claude'>('claude');
+  const [leftTab, setLeftTab] = useState<'captions' | 'setup' | 'resume'>('captions');
   const [isCopied, setIsCopied] = useState(false);
   const [manualQuestion, setManualQuestion] = useState<string>("");
 
@@ -169,7 +167,7 @@ export function Copilot({ addInSavedData }: CopilotProps) {
       modelProvider,
     });
 
-  // Keep chat messages synced
+  // Sync transcription messages
   useEffect(() => {
     const interval = setInterval(() => {
       setChatMessages(transcriptionManager.getMessages());
@@ -194,7 +192,6 @@ export function Copilot({ addInSavedData }: CopilotProps) {
 
       autoProcessTimerRef.current = setTimeout(() => {
         const textToProcess = inputRef.current.trim();
-        // Only trigger if text has at least 3 words and changed from last run
         if (textToProcess.split(' ').length >= 3 && textToProcess !== lastProcessedTextRef.current) {
           lastProcessedTextRef.current = textToProcess;
           console.log('⚡ Auto-triggering AI answer for:', textToProcess);
@@ -204,7 +201,7 @@ export function Copilot({ addInSavedData }: CopilotProps) {
     }
   }, [autoProcess, handleSubmit, setInput]);
 
-  // Keyboard shortcut: Ctrl+Shift+C to toggle stealth mode
+  // Keyboard shortcut: Ctrl+Shift+C
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.ctrlKey && e.shiftKey && e.code === 'KeyC') {
@@ -249,309 +246,299 @@ export function Copilot({ addInSavedData }: CopilotProps) {
       <button
         style={{
           position: 'fixed',
-          top: 16,
-          right: 16,
+          top: 12,
+          right: 12,
           zIndex: 9999,
-          background: '#0f172a',
-          color: '#38bdf8',
+          background: '#ffffff',
+          color: '#0f172a',
           borderRadius: '9999px',
-          padding: '8px 16px',
-          border: '1px solid #334155',
+          padding: '6px 14px',
+          border: '1px solid #e2e8f0',
           cursor: 'pointer',
-          boxShadow: '0 4px 12px rgba(0,0,0,0.3)',
+          boxShadow: '0 4px 14px rgba(0,0,0,0.08)',
+          fontSize: '12px',
+          fontWeight: 600,
         }}
-        title="Restore Copilot (Ctrl+Shift+C)"
+        title="Restore (Ctrl+Shift+C)"
         onClick={() => setStealthMode(false)}
       >
-        🕵️ Stealth Mode Active
+        👁️ Show Copilot
       </button>
     );
   }
 
-  // Derive active question to display
+  // Active question title
   const displayQuestion = extractedQuestion || (chatMessages.length > 0 ? chatMessages[chatMessages.length - 1].text : "");
 
   return (
-    <div className="max-w-6xl mx-auto space-y-4">
-      {/* TOP HUD / CONTROL BAR */}
-      <header className="bg-slate-900 text-white rounded-xl p-3 px-4 shadow-md border border-slate-800 flex flex-wrap items-center justify-between gap-3">
-        {/* Brand & Status */}
-        <div className="flex items-center gap-3">
-          <div className="w-8 h-8 rounded-lg bg-blue-600 flex items-center justify-center font-bold text-white shadow-sm">
-            AI
-          </div>
-          <div>
+    <div className="w-full max-w-[1600px] mx-auto p-2 pt-1 min-h-[96vh] flex flex-col gap-2 bg-[#f8fafc]">
+      {/* 2-SECTION SPLIT: LEFT (INPUTS & QUESTION) vs RIGHT (ANSWER AT EYE LEVEL) */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 flex-1 items-start">
+        
+        {/* ================= LEFT SECTION (5 Cols): Controls, Inputs & Interviewer Question ================= */}
+        <div className="lg:col-span-5 flex flex-col gap-2.5">
+          
+          {/* Top Unified Controls Bar (Clean Light Theme) */}
+          <div className="bg-white border border-slate-200/90 rounded-xl p-2.5 shadow-sm flex items-center justify-between gap-2 flex-wrap">
             <div className="flex items-center gap-2">
-              <h1 className="text-base font-semibold text-slate-100">Live Interview Teleprompter</h1>
-              <span className="flex items-center gap-1 text-[11px] bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 px-2 py-0.5 rounded-full font-medium">
-                <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse"></span>
-                Meet Audio
-              </span>
+              <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 animate-pulse"></span>
+              <span className="text-xs font-semibold text-slate-800 tracking-tight">Interview Copilot</span>
             </div>
-            <p className="text-[11px] text-slate-400">Eye-level HUD for real-time interview answers</p>
-          </div>
-        </div>
 
-        {/* Quick Toggles */}
-        <div className="flex items-center gap-3 flex-wrap">
-          {/* Model Switcher */}
-          <div className="flex items-center bg-slate-800 rounded-lg p-1 border border-slate-700 text-xs">
-            <button
-              type="button"
-              onClick={() => setModelProvider('groq')}
-              className={`px-2.5 py-1 rounded-md font-medium transition-all ${
-                modelProvider === 'groq'
-                  ? 'bg-blue-600 text-white shadow-sm'
-                  : 'text-slate-400 hover:text-slate-200'
-              }`}
-            >
-              ⚡ Groq (Fast)
-            </button>
-            <button
-              type="button"
-              onClick={() => setModelProvider('claude')}
-              className={`px-2.5 py-1 rounded-md font-medium transition-all ${
-                modelProvider === 'claude'
-                  ? 'bg-purple-600 text-white shadow-sm'
-                  : 'text-slate-400 hover:text-slate-200'
-              }`}
-            >
-              🧠 Claude 3.5
-            </button>
+            {/* Model & Auto-Answer Toggles */}
+            <div className="flex items-center gap-2">
+              {/* Model Selector */}
+              <div className="flex items-center bg-slate-100 p-0.5 rounded-lg border border-slate-200 text-[11px]">
+                <button
+                  type="button"
+                  onClick={() => setModelProvider('claude')}
+                  className={`px-2 py-1 rounded-md font-medium transition-all ${
+                    modelProvider === 'claude'
+                      ? 'bg-white text-purple-700 shadow-sm font-semibold'
+                      : 'text-slate-500 hover:text-slate-800'
+                  }`}
+                >
+                  🧠 Claude
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setModelProvider('groq')}
+                  className={`px-2 py-1 rounded-md font-medium transition-all ${
+                    modelProvider === 'groq'
+                      ? 'bg-white text-blue-700 shadow-sm font-semibold'
+                      : 'text-slate-500 hover:text-slate-800'
+                  }`}
+                >
+                  ⚡ Groq
+                </button>
+              </div>
+
+              {/* Auto Answer Toggle */}
+              <div className="flex items-center gap-1.5 bg-slate-100 px-2 py-1 rounded-lg border border-slate-200">
+                <span className="text-[11px] font-medium text-slate-600">Auto</span>
+                <Switch
+                  checked={autoProcess}
+                  onCheckedChange={setAutoProcess}
+                  className="scale-75 data-[state=checked]:bg-emerald-600"
+                />
+              </div>
+
+              {/* Stealth Button */}
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={() => setStealthMode(true)}
+                className="h-7 px-2 text-[11px] text-slate-500 hover:text-slate-900 hover:bg-slate-100 border border-transparent hover:border-slate-200"
+                title="Hide window (Ctrl+Shift+C)"
+              >
+                <EyeOff className="w-3.5 h-3.5" />
+              </Button>
+            </div>
           </div>
 
-          {/* Auto Process Toggle */}
-          <div className="flex items-center gap-2 bg-slate-800 px-3 py-1.5 rounded-lg border border-slate-700">
-            <span className="text-xs font-medium text-slate-300">Auto Answer</span>
-            <Switch
-              checked={autoProcess}
-              onCheckedChange={setAutoProcess}
-              className="data-[state=checked]:bg-emerald-600 scale-90"
-            />
-          </div>
-
-          {/* Action buttons */}
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => setStealthMode(true)}
-            className="text-xs h-8 bg-slate-800 border-slate-700 text-slate-300 hover:bg-slate-700 hover:text-white"
-            title="Hide window (Ctrl+Shift+C)"
-          >
-            <EyeOff className="w-3.5 h-3.5 mr-1" />
-            Stealth
-          </Button>
-        </div>
-      </header>
-
-      {/* EYE-LEVEL HERO SECTION: QUESTION & INSTANT SPEAKING POINTS */}
-      <section className="bg-slate-950 border border-slate-800 rounded-2xl p-5 shadow-2xl space-y-4">
-        {/* Active Question Bar */}
-        <div className="bg-slate-900 border border-slate-800 rounded-xl p-3.5 flex items-start gap-3">
-          <div className="mt-0.5 w-6 h-6 rounded-md bg-blue-500/20 text-blue-400 flex items-center justify-center font-bold text-xs flex-shrink-0">
-            Q
-          </div>
-          <div className="flex-1 min-w-0">
-            <div className="flex items-center justify-between mb-1">
-              <span className="text-[11px] font-semibold uppercase tracking-wider text-blue-400">
-                Latest Interviewer Question
-              </span>
+          {/* Interviewer Question Card */}
+          <div className="bg-white border-2 border-blue-500/30 rounded-xl p-3.5 shadow-sm">
+            <div className="flex items-center justify-between mb-1.5">
+              <div className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-blue-600">
+                <span className="w-2 h-2 rounded-full bg-blue-600"></span>
+                Interviewer Question
+              </div>
               {isLoading && (
-                <span className="flex items-center gap-1.5 text-xs text-amber-400 font-medium">
+                <span className="flex items-center gap-1 text-[11px] text-amber-600 font-medium">
                   <RefreshCw className="w-3 h-3 animate-spin" />
-                  Generating Answer...
+                  Generating...
                 </span>
               )}
             </div>
-            <p className="text-base text-slate-100 font-medium leading-snug">
-              {displayQuestion ? `"${displayQuestion}"` : "Waiting for interviewer to ask a question..."}
+            <p className="text-sm font-semibold text-slate-900 leading-snug">
+              {displayQuestion ? `"${displayQuestion}"` : "Listening... Speak in Google Meet or type below."}
             </p>
           </div>
-        </div>
 
-        {/* Quick Offline / Manual Question Input */}
-        <div className="flex items-center gap-2">
-          <input
-            type="text"
-            placeholder="Type a question to test offline (e.g. What is closure in JavaScript?)..."
-            value={manualQuestion}
-            onChange={(e) => setManualQuestion(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter' && manualQuestion.trim()) {
-                handleSubmit(undefined, manualQuestion);
-                setManualQuestion("");
-              }
-            }}
-            className="flex-1 bg-slate-900 border border-slate-700/80 rounded-lg px-3.5 py-2 text-sm text-slate-100 placeholder-slate-500 focus:outline-none focus:border-blue-500 transition-colors shadow-inner"
-          />
-          <Button
-            size="sm"
-            onClick={() => {
-              if (manualQuestion.trim()) {
-                handleSubmit(undefined, manualQuestion);
-                setManualQuestion("");
-              }
-            }}
-            disabled={isLoading || !manualQuestion.trim()}
-            className="bg-blue-600 hover:bg-blue-700 text-white text-xs h-9 px-4 rounded-lg font-medium shadow-sm"
-          >
-            {isLoading ? "Thinking..." : "Ask AI ↵"}
-          </Button>
-        </div>
-
-        {/* AI Answer Teleprompter Box */}
-        <div className="bg-slate-900/90 border border-slate-800 rounded-xl p-5 min-h-[220px] max-h-[360px] overflow-y-auto">
-          <div className="flex items-center justify-between border-b border-slate-800 pb-3 mb-3">
-            <div className="flex items-center gap-2">
-              <Sparkles className="w-4 h-4 text-emerald-400" />
-              <span className="text-xs font-semibold uppercase tracking-wider text-emerald-400">
-                Speaking Points (What to Say)
-              </span>
-              <span className="text-[10px] text-slate-500 bg-slate-800 px-2 py-0.5 rounded">
-                Eye-Level Teleprompter
-              </span>
-            </div>
-            <div className="flex items-center gap-2">
-              <Button
-                variant="ghost"
-                size="sm"
-                onClick={handleCopy}
-                disabled={!completion}
-                className="h-7 text-xs text-slate-400 hover:text-slate-100 hover:bg-slate-800"
-              >
-                {isCopied ? "✓ Copied" : "Copy"}
-              </Button>
-              <Button
-                variant="ghost"
-                size="sm"
-                onClick={handleSave}
-                disabled={!completion}
-                className="h-7 text-xs text-slate-400 hover:text-slate-100 hover:bg-slate-800"
-              >
-                Save
-              </Button>
-            </div>
+          {/* Quick Offline Question Input Bar */}
+          <div className="bg-white border border-slate-200 rounded-xl p-1.5 shadow-sm flex items-center gap-1.5">
+            <input
+              type="text"
+              placeholder="Type question offline (e.g. What is closure?)..."
+              value={manualQuestion}
+              onChange={(e) => setManualQuestion(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && manualQuestion.trim()) {
+                  handleSubmit(undefined, manualQuestion);
+                  setManualQuestion("");
+                }
+              }}
+              className="flex-1 bg-transparent px-2.5 py-1 text-xs text-slate-800 placeholder-slate-400 focus:outline-none"
+            />
+            <Button
+              size="sm"
+              onClick={() => {
+                if (manualQuestion.trim()) {
+                  handleSubmit(undefined, manualQuestion);
+                  setManualQuestion("");
+                }
+              }}
+              disabled={isLoading || !manualQuestion.trim()}
+              className="bg-blue-600 hover:bg-blue-700 text-white text-xs h-7 px-3 rounded-lg font-medium shadow-none shrink-0"
+            >
+              {isLoading ? "..." : "Ask ↵"}
+            </Button>
           </div>
 
-          {/* Render Answer */}
-          {completion ? (
-            <div className="prose prose-invert max-w-none text-slate-200 text-[15px] leading-relaxed space-y-2">
-              <ReactMarkdown>{completion}</ReactMarkdown>
-            </div>
-          ) : (
-            <div className="flex flex-col items-center justify-center py-10 text-slate-500 space-y-2 text-center">
-              <Bot className="w-8 h-8 opacity-40 text-slate-400" />
-              <p className="text-sm">Speak into Google Meet or type below. Answer points will stream here at eye level.</p>
-              <p className="text-xs text-slate-600">No scrolling needed — answers stay right next to your webcam.</p>
-            </div>
-          )}
+          {/* Left Tabs (Live Captions, Audio Setup, Resume) */}
+          <div className="bg-white border border-slate-200 rounded-xl shadow-sm p-2.5 flex-1 flex flex-col">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-2 mb-2">
+              <div className="flex items-center gap-1 bg-slate-100 p-0.5 rounded-lg text-xs">
+                <button
+                  type="button"
+                  onClick={() => setLeftTab('captions')}
+                  className={`px-2.5 py-1 rounded-md text-[11px] font-medium transition-all ${
+                    leftTab === 'captions'
+                      ? 'bg-white text-slate-900 shadow-sm font-semibold'
+                      : 'text-slate-500 hover:text-slate-800'
+                  }`}
+                >
+                  💬 Captions ({chatMessages.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setLeftTab('setup')}
+                  className={`px-2.5 py-1 rounded-md text-[11px] font-medium transition-all ${
+                    leftTab === 'setup'
+                      ? 'bg-white text-slate-900 shadow-sm font-semibold'
+                      : 'text-slate-500 hover:text-slate-800'
+                  }`}
+                >
+                  🎙️ Audio Setup
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setLeftTab('resume')}
+                  className={`px-2.5 py-1 rounded-md text-[11px] font-medium transition-all ${
+                    leftTab === 'resume'
+                      ? 'bg-white text-slate-900 shadow-sm font-semibold'
+                      : 'text-slate-500 hover:text-slate-800'
+                  }`}
+                >
+                  📄 Resume / PDF
+                </button>
+              </div>
 
-          {/* Citations Preview if available */}
-          {citations && citations.length > 0 && (
-            <div className="mt-4 pt-3 border-t border-slate-800 flex items-center gap-2 text-xs text-amber-400/90">
-              <span>📚 Sources used:</span>
-              {citations.map((c, i) => (
-                <span key={i} className="bg-amber-950/40 border border-amber-800/40 px-2 py-0.5 rounded text-[11px] text-amber-300">
-                  {c.filename || c.source} {c.page ? `(p.${c.page})` : ''}
+              {leftTab === 'captions' && (
+                <button
+                  type="button"
+                  onClick={clearTranscriptionChange}
+                  className="text-[11px] text-slate-400 hover:text-red-600 transition-colors"
+                >
+                  Clear
+                </button>
+              )}
+            </div>
+
+            {/* TAB CONTENTS */}
+            <div className="flex-1 min-h-[220px]">
+              {leftTab === 'captions' && (
+                <ChatTranscription
+                  messages={chatMessages}
+                  onClear={clearTranscriptionChange}
+                  className="h-[220px] rounded-lg border border-slate-100 bg-slate-50/50"
+                />
+              )}
+
+              {leftTab === 'setup' && (
+                <div className="p-2 bg-slate-50 rounded-lg border border-slate-100">
+                  <RecorderTranscriber addTextinTranscription={addTextinTranscription} />
+                </div>
+              )}
+
+              {leftTab === 'resume' && (
+                <div className="p-2 bg-slate-50 rounded-lg border border-slate-100">
+                  <p className="text-[11px] text-slate-500 mb-2">
+                    Upload your resume to answer project and experience questions automatically.
+                  </p>
+                  <PDFManager />
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+
+        {/* ================= RIGHT SECTION (7 Cols): Eye-Level Spoken Answer ================= */}
+        <div className="lg:col-span-7 flex flex-col">
+          <div className="bg-white border border-slate-200 rounded-xl shadow-sm p-4 min-h-[580px] flex flex-col">
+            {/* Header: Zero Vertical Waste */}
+            <div className="flex items-center justify-between border-b border-slate-100 pb-2.5 mb-3">
+              <div className="flex items-center gap-2">
+                <span className="w-6 h-6 rounded-md bg-emerald-50 text-emerald-600 flex items-center justify-center text-xs font-bold border border-emerald-200">
+                  ⚡
                 </span>
-              ))}
-            </div>
-          )}
-        </div>
-      </section>
+                <div>
+                  <h2 className="text-xs font-bold uppercase tracking-wider text-slate-800">
+                    Spoken Answer (Say This Out Loud)
+                  </h2>
+                  <span className="text-[10px] text-slate-400">Eye-Level Teleprompter</span>
+                </div>
+              </div>
 
-      {/* LOWER SECTION: TABS FOR TRANSCRIPTION, RECORDER & RESUME */}
-      <section className="bg-white rounded-xl border border-slate-200 shadow-sm p-4">
-        <div className="w-full">
-          <div className="flex items-center justify-between border-b border-slate-100 pb-3 mb-3 flex-wrap gap-2">
-            <div className="flex items-center gap-1 bg-slate-100 p-1 rounded-lg">
-              <button
-                type="button"
-                onClick={() => setActiveTab("transcription")}
-                className={`px-3 py-1.5 rounded-md text-xs font-medium transition-all ${
-                  activeTab === "transcription"
-                    ? "bg-white text-slate-900 shadow-sm"
-                    : "text-slate-600 hover:text-slate-900"
-                }`}
-              >
-                💬 Live Captions ({chatMessages.length})
-              </button>
-              <button
-                type="button"
-                onClick={() => setActiveTab("setup")}
-                className={`px-3 py-1.5 rounded-md text-xs font-medium transition-all ${
-                  activeTab === "setup"
-                    ? "bg-white text-slate-900 shadow-sm"
-                    : "text-slate-600 hover:text-slate-900"
-                }`}
-              >
-                🎙️ Audio & Screen Setup
-              </button>
-              <button
-                type="button"
-                onClick={() => setActiveTab("resume")}
-                className={`px-3 py-1.5 rounded-md text-xs font-medium transition-all ${
-                  activeTab === "resume"
-                    ? "bg-white text-slate-900 shadow-sm"
-                    : "text-slate-600 hover:text-slate-900"
-                }`}
-              >
-                📄 Resume & PDF
-              </button>
+              {/* Actions */}
+              <div className="flex items-center gap-1.5">
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={handleCopy}
+                  disabled={!completion}
+                  className="h-7 px-2.5 text-xs text-slate-600 hover:text-slate-900 hover:bg-slate-100 rounded-lg"
+                >
+                  {isCopied ? "✓ Copied" : <><Copy className="w-3.5 h-3.5 mr-1" /> Copy</>}
+                </Button>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={handleSave}
+                  disabled={!completion}
+                  className="h-7 px-2.5 text-xs text-slate-600 hover:text-slate-900 hover:bg-slate-100 rounded-lg"
+                >
+                  <Bookmark className="w-3.5 h-3.5 mr-1" /> Save
+                </Button>
+              </div>
             </div>
 
-            {/* Manual Controls */}
-            <div className="flex items-center gap-2">
-              <Button
-                size="sm"
-                onClick={() => handleSubmit(undefined, transcribedText)}
-                disabled={isLoading || !transcribedText.trim()}
-                className="bg-blue-600 hover:bg-blue-700 text-white text-xs h-8 px-4"
-              >
-                {isLoading ? "Generating..." : "Process Question (Ctrl+Enter)"}
-              </Button>
-              <Button
-                size="sm"
-                variant="outline"
-                onClick={clearTranscriptionChange}
-                className="text-xs h-8 text-slate-600"
-              >
-                Clear
-              </Button>
+            {/* Answer Body (Clean Light Markdown, Highly Legible) */}
+            <div className="flex-1 overflow-y-auto pr-1">
+              {completion ? (
+                <div className="prose prose-slate max-w-none text-[15px] leading-relaxed text-slate-800 space-y-2">
+                  <ReactMarkdown>{completion}</ReactMarkdown>
+                </div>
+              ) : (
+                <div className="h-full flex flex-col items-center justify-center text-slate-400 py-20 text-center space-y-2">
+                  <div className="w-10 h-10 rounded-full bg-slate-100 flex items-center justify-center text-slate-400 text-lg">
+                    💬
+                  </div>
+                  <p className="text-sm font-medium text-slate-600">Answers will appear here right at eye level.</p>
+                  <p className="text-xs text-slate-400 max-w-sm">
+                    Connect Google Meet or type a question on the left. The answer is positioned at the top of your screen so you look straight into the camera.
+                  </p>
+                </div>
+              )}
             </div>
+
+            {/* Sources / Citations footer if present */}
+            {citations && citations.length > 0 && (
+              <div className="mt-3 pt-2.5 border-t border-slate-100 flex items-center gap-2 flex-wrap text-xs text-slate-500">
+                <span className="font-semibold text-slate-700">📚 Sources:</span>
+                {citations.map((c, i) => (
+                  <span key={i} className="bg-slate-100 text-slate-700 px-2 py-0.5 rounded text-[11px] border border-slate-200">
+                    {c.filename || c.source} {c.page ? `(p.${c.page})` : ''}
+                  </span>
+                ))}
+              </div>
+            )}
           </div>
-
-          {/* TAB 1: Live Captions */}
-          {activeTab === "transcription" && (
-            <div className="h-[220px]">
-              <ChatTranscription
-                messages={chatMessages}
-                onClear={clearTranscriptionChange}
-                className="h-full rounded-lg border border-slate-200 bg-slate-50"
-              />
-            </div>
-          )}
-
-          {/* TAB 2: Audio & Screen Share Setup */}
-          {activeTab === "setup" && (
-            <div className="p-3 bg-slate-50 rounded-lg border border-slate-200">
-              <RecorderTranscriber addTextinTranscription={addTextinTranscription} />
-            </div>
-          )}
-
-          {/* TAB 3: Resume / PDF Manager */}
-          {activeTab === "resume" && (
-            <div className="p-3 bg-slate-50 rounded-lg border border-slate-200">
-              <p className="text-xs text-slate-600 mb-3">
-                Upload your Resume or Interview prep notes. The RAG agent will query this knowledge base when specific questions are asked.
-              </p>
-              <PDFManager />
-            </div>
-          )}
         </div>
-      </section>
 
-      {/* PDF Modal if clicked */}
+      </div>
+
+      {/* PDF Modal */}
       <PDFModal
         isOpen={pdfModal.isOpen}
         onClose={() => setPdfModal({ isOpen: false, filename: '' })}

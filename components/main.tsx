@@ -35,8 +35,8 @@ export default function MainPage() {
   }, [savedData]);
 
   return (
-    <div className="min-h-screen p-4">
-      <div className="space-y-6">
+    <div className="min-h-screen p-2 pt-1 bg-[#f8fafc]">
+      <div className="space-y-3">
         <Copilot addInSavedData={addInSavedData} />
         <History data={savedData} deleteData={deleteData} />
       </div>
