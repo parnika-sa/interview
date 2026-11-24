@@ -46,6 +46,12 @@ async function getLLMStream(prompt: string, provider: string = 'groq') {
 }
 
 export async function POST(req: Request) {
+  const clientPin = req.headers.get('x-app-pin');
+  const requiredPin = process.env.APP_PIN || '1234';
+  if (requiredPin && clientPin !== requiredPin) {
+    return new Response(JSON.stringify({ error: 'Unauthorized: Invalid PIN' }), { status: 401 });
+  }
+
   const { bg, flag, prompt: transcribe, modelProvider = 'groq' } = await req.json();
 
   if (flag === FLAGS.COPILOT) {

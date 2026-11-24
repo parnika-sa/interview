@@ -2,6 +2,7 @@
 
 import { Copilot } from "@/components/copilot";
 import History from "@/components/History";
+import { PinGate } from "@/components/PinGate";
 import { HistoryData } from "@/lib/types";
 import { useEffect, useRef, useState } from "react";
 
@@ -35,11 +36,13 @@ export default function MainPage() {
   }, [savedData]);
 
   return (
-    <div className="min-h-screen p-2 pt-1 bg-[#f8fafc]">
-      <div className="space-y-3">
-        <Copilot addInSavedData={addInSavedData} />
-        <History data={savedData} deleteData={deleteData} />
+    <PinGate>
+      <div className="min-h-screen p-2 pt-1 bg-[#f8fafc]">
+        <div className="space-y-3">
+          <Copilot addInSavedData={addInSavedData} />
+          <History data={savedData} deleteData={deleteData} />
+        </div>
       </div>
-    </div>
+    </PinGate>
   );
 }

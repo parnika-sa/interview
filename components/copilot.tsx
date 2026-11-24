@@ -38,10 +38,12 @@ function useGeminiCompletion(body: any) {
     setCitations([]);
 
     try {
+      const storedPin = typeof window !== 'undefined' ? localStorage.getItem("app_pin_auth") || "" : "";
       const response = await fetch("/api/completion", {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
+          "x-app-pin": storedPin,
         },
         body: JSON.stringify({
           ...body,

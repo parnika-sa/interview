@@ -1,6 +1,7 @@
 import Anthropic from '@anthropic-ai/sdk';
 
-export const CLAUDE_MODEL = process.env.CLAUDE_MODEL || 'claude-sonnet-4-5-20250929';
+// Upgraded to Claude Sonnet 5.5 as recommended by Anthropic
+export const CLAUDE_MODEL = process.env.CLAUDE_MODEL || 'claude-sonnet-5-5';
 
 export function getAnthropicClient() {
   const apiKey = process.env.ANTHROPIC_API_KEY;
@@ -13,7 +14,7 @@ export function getAnthropicClient() {
 export async function streamClaude(prompt: string, model: string = CLAUDE_MODEL) {
   const client = getAnthropicClient();
   const stream = await client.messages.create({
-    max_tokens: 2000,
+    max_tokens: 1500,
     model: model,
     messages: [
       {
