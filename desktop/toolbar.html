@@ -1,0 +1,152 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+    body {
+      height: 40px;
+      background: #0f172a;
+      color: #f8fafc;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 10px;
+      user-select: none;
+      border-bottom: 1px solid #1e293b;
+      overflow: hidden;
+    }
+    .drag-zone {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      cursor: move;
+      flex: 1;
+      height: 100%;
+    }
+    .brand {
+      font-size: 12px;
+      font-weight: 700;
+      color: #e2e8f0;
+      letter-spacing: -0.01em;
+    }
+    .pill {
+      font-size: 10px;
+      font-weight: 600;
+      padding: 2px 7px;
+      border-radius: 999px;
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      cursor: pointer;
+      border: 1px solid transparent;
+    }
+    .pill-ghost-on { background: rgba(16, 185, 129, 0.18); color: #34d399; border-color: rgba(16, 185, 129, 0.35); }
+    .pill-ghost-off { background: rgba(239, 68, 68, 0.18); color: #f87171; border-color: rgba(239, 68, 68, 0.35); }
+    .controls {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .btn {
+      background: #1e293b;
+      color: #cbd5e1;
+      border: 1px solid #334155;
+      border-radius: 6px;
+      padding: 3px 8px;
+      font-size: 11px;
+      font-weight: 500;
+      cursor: pointer;
+      transition: all 0.15s;
+    }
+    .btn:hover { background: #334155; color: #fff; }
+    .btn-active { background: #2563eb; color: #fff; border-color: #3b82f6; }
+    .btn-danger:hover { background: #dc2626; border-color: #ef4444; color: #fff; }
+    .opacity-wrap {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      font-size: 10px;
+      color: #94a3b8;
+      background: #1e293b;
+      padding: 2px 7px;
+      border-radius: 6px;
+      border: 1px solid #334155;
+    }
+    input[type="range"] { width: 52px; accent-color: #38bdf8; cursor: pointer; }
+  </style>
+</head>
+<body>
+  <div class="drag-zone" id="dragZone" title="Drag window to position under webcam">
+    <span class="brand">⋮⋮ Copilot Desktop</span>
+    <span id="ghostPill" class="pill pill-ghost-on" title="Toggle Ghost Protection (Ctrl+Shift+G)">
+      👻 Invisible ON
+    </span>
+    <span style="font-size: 10px; color: #64748b;">Ctrl+Shift+H to Hide/Show</span>
+  </div>
+
+  <div class="controls">
+    <button class="btn" id="pinBtn" title="Keep Always on Top">📌 Top: ON</button>
+
+    <div class="opacity-wrap" title="Window Opacity">
+      <span>👁️</span>
+      <input type="range" id="opacitySlider" min="0.4" max="1" step="0.05" value="0.98" />
+    </div>
+
+    <button class="btn" id="urlBtn" title="Switch Vercel / Localhost URL">🌐 URL</button>
+    <button class="btn" id="reloadBtn" title="Reload App">↻</button>
+    <button class="btn" id="hideBtn" title="Quick Hide (Ctrl+Shift+H)">🙈</button>
+    <button class="btn" id="minBtn" title="Minimize">—</button>
+    <button class="btn btn-danger" id="closeBtn" title="Close Desktop App">✕</button>
+  </div>
+
+  <script>
+    const api = window.desktopToolbar;
+    const ghostPill = document.getElementById("ghostPill");
+    const pinBtn = document.getElementById("pinBtn");
+    const opacitySlider = document.getElementById("opacitySlider");
+    const dragZone = document.getElementById("dragZone");
+
+    let isDragging = false;
+    dragZone.addEventListener("mousedown", (e) => {
+      if (e.target === ghostPill) return;
+      isDragging = true;
+      api.dragStart({ x: e.screenX, y: e.screenY });
+    });
+    window.addEventListener("mousemove", (e) => {
+      if (!isDragging) return;
+      api.dragMove({ x: e.screenX, y: e.screenY });
+    });
+    window.addEventListener("mouseup", () => {
+      if (isDragging) {
+        isDragging = false;
+        api.dragEnd();
+      }
+    });
+
+    ghostPill.addEventListener("click", () => api.toggleGhostMode());
+    pinBtn.addEventListener("click", () => api.toggleAlwaysOnTop());
+    opacitySlider.addEventListener("input", (e) => api.setOpacity(e.target.value));
+    document.getElementById("urlBtn").addEventListener("click", () => api.openLauncher());
+    document.getElementById("reloadBtn").addEventListener("click", () => api.reloadApp());
+    document.getElementById("hideBtn").addEventListener("click", () => api.hide());
+    document.getElementById("minBtn").addEventListener("click", () => api.minimize());
+    document.getElementById("closeBtn").addEventListener("click", () => api.close());
+
+    api.onStateUpdated((state) => {
+      if (state.ghostMode) {
+        ghostPill.className = "pill pill-ghost-on";
+        ghostPill.textContent = "👻 Invisible ON";
+      } else {
+        ghostPill.className = "pill pill-ghost-off";
+        ghostPill.textContent = "⚠️ Visible to Capture";
+      }
+      pinBtn.className = state.alwaysOnTop ? "btn btn-active" : "btn";
+      pinBtn.textContent = state.alwaysOnTop ? "📌 Top: ON" : "📌 Top: OFF";
+      if (typeof state.opacity === "number") {
+        opacitySlider.value = state.opacity;
+      }
+    });
+  </script>
+</body>
+</html>

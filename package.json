@@ -9,7 +9,9 @@
     "lint": "next lint",
     "fix": "npx @biomejs/biome format --write .",
     "setup-pinecone": "node scripts/setup-pinecone-index.js",
-    "verify-setup": "node scripts/verify-setup.js"
+    "verify-setup": "node scripts/verify-setup.js",
+    "desktop": "npm --prefix desktop start",
+    "desktop:install": "npm --prefix desktop install"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.56.0",

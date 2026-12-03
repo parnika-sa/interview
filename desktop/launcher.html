@@ -1,0 +1,128 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Connect Interview Copilot</title>
+  <style>
+    * { box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      background: #f8fafc;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+      color: #0f172a;
+    }
+    .card {
+      width: 100%;
+      max-width: 480px;
+      background: #fff;
+      border: 1px solid #e2e8f0;
+      border-radius: 16px;
+      padding: 28px;
+      box-shadow: 0 10px 25px rgba(15, 23, 42, 0.06);
+    }
+    h1 { font-size: 20px; font-weight: 700; margin: 0 0 6px; }
+    p.sub { font-size: 13px; color: #64748b; margin: 0 0 20px; }
+    .features {
+      background: #f1f5f9;
+      border-radius: 10px;
+      padding: 12px 14px;
+      font-size: 12px;
+      color: #334155;
+      margin-bottom: 18px;
+      line-height: 1.6;
+    }
+    label { display: block; font-size: 12px; font-weight: 600; color: #334155; margin-bottom: 6px; }
+    input {
+      width: 100%;
+      padding: 10px 12px;
+      border: 1px solid #cbd5e1;
+      border-radius: 10px;
+      font-size: 13px;
+      margin-bottom: 12px;
+      outline: none;
+    }
+    input:focus { border-color: #2563eb; }
+    .btn-primary {
+      width: 100%;
+      background: #0f172a;
+      color: #fff;
+      border: none;
+      border-radius: 10px;
+      padding: 11px;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+      margin-bottom: 10px;
+    }
+    .btn-primary:hover { background: #1e293b; }
+    .btn-secondary {
+      width: 100%;
+      background: #fff;
+      color: #334155;
+      border: 1px solid #cbd5e1;
+      border-radius: 10px;
+      padding: 10px;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .btn-secondary:hover { background: #f8fafc; }
+    .err { color: #dc2626; font-size: 12px; margin-bottom: 12px; background: #fef2f2; padding: 8px 10px; border-radius: 8px; border: 1px solid #fecaca; display: none; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1>👻 Interview Copilot Desktop</h1>
+    <p class="sub">Stealth window with 1-click system audio for Zoom, Teams &amp; Meet</p>
+
+    <div class="features">
+      <strong>Active Desktop Protections:</strong><br/>
+      ✅ <strong>Invisible Mode ON</strong> (Hidden on Entire Screen share)<br/>
+      ✅ <strong>1-Click Loopback Audio</strong> (Works with Zoom/Teams App + Headphones)<br/>
+      ✅ <strong>Quick Hide Hotkey:</strong> Press <code>Ctrl + Shift + H</code> anywhere
+    </div>
+
+    <div id="errBox" class="err"></div>
+
+    <form id="urlForm">
+      <label for="urlInput">Your Live Vercel URL</label>
+      <input
+        id="urlInput"
+        type="text"
+        placeholder="https://your-copilot.vercel.app"
+        autocomplete="url"
+      />
+      <button type="submit" class="btn-primary">Connect to Live App →</button>
+    </form>
+
+    <button type="button" id="localBtn" class="btn-secondary">
+      Or Open Local Server (http://localhost:3000)
+    </button>
+  </div>
+
+  <script>
+    const params = new URLSearchParams(window.location.search);
+    const err = params.get("error");
+    if (err) {
+      const box = document.getElementById("errBox");
+      box.textContent = err;
+      box.style.display = "block";
+    }
+
+    document.getElementById("urlForm").addEventListener("submit", (e) => {
+      e.preventDefault();
+      const val = document.getElementById("urlInput").value.trim();
+      if (!val) return;
+      window.desktopLauncher.launchUrl(val);
+    });
+
+    document.getElementById("localBtn").addEventListener("click", () => {
+      window.desktopLauncher.launchUrl("http://localhost:3000");
+    });
+  </script>
+</body>
+</html>

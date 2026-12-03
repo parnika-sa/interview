@@ -37,6 +37,13 @@ export default function RecorderTranscriber({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [isPreviewMinimized, setIsPreviewMinimized] = useState(true);
   const [screenVideoStream, setScreenVideoStream] = useState<MediaStream | null>(null);
+  const [isDesktopApp, setIsDesktopApp] = useState(false);
+
+  useEffect(() => {
+    if (typeof navigator !== "undefined" && navigator.userAgent.includes("InterviewCopilotDesktop")) {
+      setIsDesktopApp(true);
+    }
+  }, []);
 
   const videoRef = useRef<HTMLVideoElement>(null);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
@@ -507,24 +514,36 @@ export default function RecorderTranscriber({
       )}
 
       {/* Compact Guide for Zoom / Teams Desktop App + Headphones */}
-      <div className="p-2.5 rounded-lg bg-blue-50/70 border border-blue-200/70 text-[11px] text-slate-700 space-y-1">
-        <div className="flex items-center gap-1.5 font-semibold text-blue-800">
-          <Headphones className="w-3.5 h-3.5" />
-          <span>Zoom / MS Teams Desktop &amp; Browser Setup:</span>
+      {isDesktopApp ? (
+        <div className="p-2.5 rounded-lg bg-emerald-50 border border-emerald-200 text-[11px] text-emerald-800 space-y-1">
+          <div className="flex items-center gap-1.5 font-semibold">
+            <Headphones className="w-3.5 h-3.5" />
+            <span>Desktop Ghost Mode Active — 1-Click Loopback Audio Ready</span>
+          </div>
+          <p className="text-emerald-700">
+            Click <strong>Connect Call Audio</strong> above to automatically capture Zoom App, MS Teams App, and Browser audio (including headphones) with zero screen-share popup.
+          </p>
         </div>
-        <ul className="list-disc pl-4 space-y-0.5 text-slate-600">
-          <li>
-            <strong>Google Meet / Zoom Web / Teams Web:</strong> Select{" "}
-            <strong>&ldquo;Chrome Tab&rdquo;</strong> &rarr; pick meeting tab &rarr; tick{" "}
-            <strong>&ldquo;Also share tab audio&rdquo;</strong>.
-          </li>
-          <li>
-            <strong>Zoom App / MS Teams Desktop App (+ Headphones):</strong> Select{" "}
-            <strong>&ldquo;Entire Screen&rdquo;</strong> &rarr; tick{" "}
-            <strong>&ldquo;Also share system audio&rdquo;</strong>. (Windows does not capture audio from single app windows, only Entire Screen or Chrome Tab).
-          </li>
-        </ul>
-      </div>
+      ) : (
+        <div className="p-2.5 rounded-lg bg-blue-50/70 border border-blue-200/70 text-[11px] text-slate-700 space-y-1">
+          <div className="flex items-center gap-1.5 font-semibold text-blue-800">
+            <Headphones className="w-3.5 h-3.5" />
+            <span>Zoom / MS Teams Desktop &amp; Browser Setup:</span>
+          </div>
+          <ul className="list-disc pl-4 space-y-0.5 text-slate-600">
+            <li>
+              <strong>Google Meet / Zoom Web / Teams Web:</strong> Select{" "}
+              <strong>&ldquo;Chrome Tab&rdquo;</strong> &rarr; pick meeting tab &rarr; tick{" "}
+              <strong>&ldquo;Also share tab audio&rdquo;</strong>.
+            </li>
+            <li>
+              <strong>Zoom App / MS Teams Desktop App (+ Headphones):</strong> Select{" "}
+              <strong>&ldquo;Entire Screen&rdquo;</strong> &rarr; tick{" "}
+              <strong>&ldquo;Also share system audio&rdquo;</strong>. (Windows does not capture audio from single app windows, only Entire Screen or Chrome Tab).
+            </li>
+          </ul>
+        </div>
+      )}
 
       {/* Optional Minimized Screen Share Preview */}
       {screenVideoStream && (

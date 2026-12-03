@@ -1,0 +1,23 @@
+{
+  "name": "interview-copilot-desktop",
+  "version": "1.0.0",
+  "description": "Stealth Invisible Desktop Wrapper for AI Interview Copilot with 1-click System Loopback Audio",
+  "main": "main.js",
+  "scripts": {
+    "start": "node run.js",
+    "build-win": "electron-builder --win portable"
+  },
+  "build": {
+    "appId": "com.ankit.interviewcopilot",
+    "productName": "Interview Copilot",
+    "win": {
+      "target": "portable"
+    }
+  },
+  "dependencies": {
+    "realtime-interview-copilot": "file:.."
+  },
+  "devDependencies": {
+    "electron": "^33.2.0"
+  }
+}
