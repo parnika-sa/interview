@@ -52,7 +52,12 @@ class RAGOrchestrator {
     }
   }
 
-  async processTranscript(transcript: string, background?: string): Promise<RAGResponse> {
+  async processTranscript(
+    transcript: string,
+    background?: string,
+    options: { searchPdf?: boolean; searchWeb?: boolean } = {}
+  ): Promise<RAGResponse> {
+    const { searchPdf = true, searchWeb = true } = options;
     try {
       console.log('🔍 Extracting question from transcript...');
       
@@ -95,7 +100,7 @@ class RAGOrchestrator {
       }
 
       // If we still don't have a meaningful query, skip RAG
-      if (!searchQuery || searchQuery.length < 10) {
+      if (!searchQuery || searchQuery.trim().length < 3) {
         console.log('❌ No meaningful search query found');
         return {
           extractedQuestion: null,
@@ -109,21 +114,21 @@ class RAGOrchestrator {
         };
       }
 
-      // Step 2: Search PDF documents (parallel) - with error handling
-      console.log('🔍 Starting PDF search with query:', searchQuery);
-      const pdfSearchPromise = this.searchPDFs(searchQuery)
-        .catch(error => {
-          console.error('PDF search error:', error);
-          return [];
-        });
+      // Step 2: Search PDF documents (only if searchPdf is enabled)
+      const pdfSearchPromise = searchPdf
+        ? this.searchPDFs(searchQuery).catch(error => {
+            console.error('PDF search error:', error);
+            return [];
+          })
+        : Promise.resolve([]);
       
-      // Step 3: Search web (parallel) - with error handling
-      console.log('🔍 Starting web search...');
-      const webSearchPromise = this.searchWeb(searchQuery, background)
-        .catch(error => {
-          console.error('Web search error:', error);
-          return { results: [] };
-        });
+      // Step 3: Search web (only if searchWeb is enabled)
+      const webSearchPromise = searchWeb
+        ? this.searchWeb(searchQuery, background).catch(error => {
+            console.error('Web search error:', error);
+            return { results: [] };
+          })
+        : Promise.resolve({ results: [] });
       
       console.log('🚀 Both search promises created, waiting for results...');
       

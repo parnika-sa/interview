@@ -189,8 +189,14 @@ class PineconeService {
         throw new Error(`No embeddings were generated successfully. This might be due to token limits or API issues.`);
       }
 
+      // Clean up any existing chunks for this filename before upserting
+      await this.deleteDocument(file.name);
+
       console.log('💾 Storing vectors in Pinecone...');
-      await index.upsert(vectors);
+      const batchSize = 50;
+      for (let i = 0; i < vectors.length; i += batchSize) {
+        await index.upsert(vectors.slice(i, i + batchSize));
+      }
       
       console.log('✅ PDF upload completed successfully');
 
@@ -244,9 +250,21 @@ class PineconeService {
         return [];
       }
 
+      const index = this.pinecone.index(this.indexName);
+
+      // Fast exit if index has zero documents stored
+      try {
+        const stats = await index.describeIndexStats();
+        if (!stats.totalRecordCount || stats.totalRecordCount === 0) {
+          console.log('📄 Pinecone index is empty, skipping PDF search');
+          return [];
+        }
+      } catch (statsErr) {
+        console.warn('Could not check index stats, proceeding with query');
+      }
+
       console.log('🧮 Generating query embedding...');
       const queryEmbedding = await this.generateEmbedding(query);
-      const index = this.pinecone.index(this.indexName);
 
       console.log('🔎 Querying Pinecone index...');
       const searchResponse = await index.query({
@@ -282,15 +300,17 @@ class PineconeService {
         }
       }
 
-      const results = searchResponse.matches?.map(match => ({
-        content: match.metadata?.content as string || '',
-        score: match.score || 0,
-        metadata: match.metadata,
-        source: `PDF: ${match.metadata?.filename || 'Unknown'}`,
-        page: typeof match.metadata?.page === 'number' ? match.metadata.page : 1,
-        startPage: typeof match.metadata?.startPage === 'number' ? match.metadata.startPage : 1,
-        endPage: typeof match.metadata?.endPage === 'number' ? match.metadata.endPage : 1
-      })) || [];
+      const results = (searchResponse.matches || [])
+        .filter(match => (match.score || 0) >= 0.30)
+        .map(match => ({
+          content: match.metadata?.content as string || '',
+          score: match.score || 0,
+          metadata: match.metadata,
+          source: `PDF: ${match.metadata?.filename || 'Unknown'}`,
+          page: typeof match.metadata?.page === 'number' ? match.metadata.page : 1,
+          startPage: typeof match.metadata?.startPage === 'number' ? match.metadata.startPage : 1,
+          endPage: typeof match.metadata?.endPage === 'number' ? match.metadata.endPage : 1
+        }));
       
       console.log(`✅ Search completed: ${results.length} results found`);
       return results;
@@ -555,6 +575,84 @@ class PineconeService {
     return chunks;
   }
 
+  private async listAllVectorIds(): Promise<string[]> {
+    if (!this.pinecone) return [];
+    const index = this.pinecone.index(this.indexName);
+    const ids: string[] = [];
+    let paginationToken: string | undefined = undefined;
+
+    do {
+      const page = await index.listPaginated({ limit: 100, paginationToken });
+      if (page.vectors) {
+        for (const v of page.vectors) {
+          if (v.id) ids.push(v.id);
+        }
+      }
+      paginationToken = page.pagination?.next;
+    } while (paginationToken);
+
+    return ids;
+  }
+
+  async listDocuments(): Promise<Array<{ filename: string; chunkCount: number; uploadDate?: string }>> {
+    try {
+      if (!this.pinecone) return [];
+      const index = this.pinecone.index(this.indexName);
+      const fileMap = new Map<string, { filename: string; chunkCount: number; uploadDate?: string }>();
+
+      const addRecordToMap = (id: string, meta?: Record<string, any>) => {
+        const filename =
+          (meta?.filename as string) ||
+          id.replace(/-chunk-\d+$/, '') ||
+          id;
+        const uploadDate = meta?.uploadDate as string | undefined;
+
+        const existing = fileMap.get(filename);
+        if (existing) {
+          existing.chunkCount += 1;
+          if (uploadDate && (!existing.uploadDate || uploadDate > existing.uploadDate)) {
+            existing.uploadDate = uploadDate;
+          }
+        } else {
+          fileMap.set(filename, { filename, chunkCount: 1, uploadDate });
+        }
+      };
+
+      const ids = await this.listAllVectorIds();
+
+      if (ids.length > 0) {
+        for (let i = 0; i < ids.length; i += 100) {
+          const batchIds = ids.slice(i, i + 100);
+          const fetched = await index.fetch(batchIds);
+          const records = fetched.records || {};
+          for (const [id, record] of Object.entries(records)) {
+            addRecordToMap(id, record.metadata as Record<string, any> | undefined);
+          }
+        }
+      } else {
+        // Fallback when Pinecone listPaginated lags behind index stats
+        const stats = await index.describeIndexStats();
+        if (stats.totalRecordCount && stats.totalRecordCount > 0) {
+          const queryRes = await index.query({
+            vector: new Array(768).fill(0.01),
+            topK: 1000,
+            includeMetadata: true,
+          });
+          for (const match of queryRes.matches || []) {
+            addRecordToMap(match.id, match.metadata as Record<string, any> | undefined);
+          }
+        }
+      }
+
+      return Array.from(fileMap.values()).sort((a, b) =>
+        (b.uploadDate || '').localeCompare(a.uploadDate || '')
+      );
+    } catch (error) {
+      console.error('Error listing documents:', error);
+      return [];
+    }
+  }
+
   async deleteDocument(filename: string): Promise<boolean> {
     try {
       if (!this.pinecone) {
@@ -562,23 +660,64 @@ class PineconeService {
       }
 
       const index = this.pinecone.index(this.indexName);
-      
-      // Find all chunks for this document
-      const searchResponse = await index.query({
-        vector: new Array(768).fill(0), // Gemini text-embedding-004 dimensions
-        topK: 10000,
-        includeMetadata: true,
-        filter: { filename: { $eq: filename } }
-      });
+      const idsToDelete = new Set<string>();
+      const allIds = await this.listAllVectorIds();
 
-      if (searchResponse.matches && searchResponse.matches.length > 0) {
-        const idsToDelete = searchResponse.matches.map(match => match.id);
-        await index.deleteMany(idsToDelete);
+      // 1. Prefix match & metadata fetch from listAllVectorIds
+      for (const id of allIds) {
+        if (id.startsWith(`${filename}-chunk-`) || id === filename) {
+          idsToDelete.add(id);
+        }
       }
 
+      for (let i = 0; i < allIds.length; i += 100) {
+        const batch = allIds.slice(i, i + 100);
+        const fetched = await index.fetch(batch);
+        for (const [id, rec] of Object.entries(fetched.records || {})) {
+          if ((rec.metadata as any)?.filename === filename) {
+            idsToDelete.add(id);
+          }
+        }
+      }
+
+      // 2. Also query with metadata filter + non-zero vector as eventual-consistency safety net
+      try {
+        const filteredQuery = await index.query({
+          vector: new Array(768).fill(0.01),
+          topK: 1000,
+          includeMetadata: false,
+          filter: { filename: { $eq: filename } },
+        });
+        for (const match of filteredQuery.matches || []) {
+          idsToDelete.add(match.id);
+        }
+      } catch {}
+
+      const deleteList = Array.from(idsToDelete);
+      for (let i = 0; i < deleteList.length; i += 100) {
+        await index.deleteMany(deleteList.slice(i, i + 100));
+      }
+
+      console.log(`🗑️ Deleted ${deleteList.length} vector(s) for "${filename}"`);
       return true;
     } catch (error) {
       console.error('Error deleting document:', error);
+      return false;
+    }
+  }
+
+  async deleteAllDocuments(): Promise<boolean> {
+    try {
+      if (!this.pinecone) return false;
+      const index = this.pinecone.index(this.indexName);
+      const stats = await index.describeIndexStats();
+      if (stats.totalRecordCount && stats.totalRecordCount > 0) {
+        await index.deleteAll();
+      }
+      console.log('🧹 Deleted ALL documents from Pinecone index');
+      return true;
+    } catch (error) {
+      console.error('Error deleting all documents:', error);
       return false;
     }
   }

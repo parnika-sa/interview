@@ -1,399 +1,559 @@
 "use client";
 
 import {
-  CreateProjectKeyResponse,
   LiveClient,
   LiveTranscriptionEvents,
   createClient,
 } from "@deepgram/sdk";
 import { useState, useEffect, useCallback, useRef } from "react";
-import { useQueue } from "@uidotdev/usehooks";
-import { MicIcon } from "@/components/ui/icon";
 import { Button } from "@/components/ui/button";
-import { cn } from "@/lib/utils";
-import { MicOffIcon } from "lucide-react";
+import { Mic, MicOff, Monitor, Volume2, AlertCircle, Headphones } from "lucide-react";
 import { transcriptionManager } from "@/lib/transcriptionManager";
 
+export interface RecorderStatus {
+  isConnected: boolean;
+  isListening: boolean;
+  audioLevel: number;
+  captureMode: "call" | "mic" | null;
+  error: string | null;
+}
+
 interface RecorderTranscriberProps {
-  addTextinTranscription: (text: string, speaker?: 'user' | 'system' | 'external') => void;
+  addTextinTranscription: (text: string, speaker?: "user" | "system" | "external") => void;
+  onStatusChange?: (status: RecorderStatus) => void;
 }
 
 export default function RecorderTranscriber({
   addTextinTranscription,
+  onStatusChange,
 }: RecorderTranscriberProps) {
-  const isRendered = useRef(false);
-  const { add, remove, first, size, queue } = useQueue<any>([]);
-  const [apiKey, setApiKey] = useState<CreateProjectKeyResponse | null>();
-  const [connection, setConnection] = useState<LiveClient | null>();
-  const [isListening, setListening] = useState(false);
-  const [isLoadingKey, setLoadingKey] = useState(true);
-  const [isLoading, setLoading] = useState(true);
-  const [isProcessing, setProcessing] = useState(false);
-  const [micOpen, setMicOpen] = useState(false);
-  const [microphone, setRecorderTranscriber] = useState<MediaRecorder | null>();
-  const [userMedia, setUserMedia] = useState<MediaStream | null>();
-  const [microphoneStream, setMicrophoneStream] = useState<MediaStream | null>();
-  const [systemAudioStream, setSystemAudioStream] = useState<MediaStream | null>();
-  const [screenVideoStream, setScreenVideoStream] = useState<MediaStream | null>();
-  const [isMicEnabled, setIsMicEnabled] = useState(false);
+  const [isConnected, setIsConnected] = useState(false);
+  const [isListening, setIsListening] = useState(false);
+  const [isConnecting, setIsConnecting] = useState(false);
+  const [includeMic, setIncludeMic] = useState(false);
+  const [captureMode, setCaptureMode] = useState<"call" | "mic" | null>(null);
+  const [audioLevel, setAudioLevel] = useState(0);
+  const [interimCaption, setInterimCaption] = useState<string>("");
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [isPreviewMinimized, setIsPreviewMinimized] = useState(true);
-  const [videoLoaded, setVideoLoaded] = useState(false);
+  const [screenVideoStream, setScreenVideoStream] = useState<MediaStream | null>(null);
+
   const videoRef = useRef<HTMLVideoElement>(null);
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const connectionRef = useRef<LiveClient | null>(null);
+  const activeStreamsRef = useRef<MediaStream[]>([]);
+  const audioContextRef = useRef<AudioContext | null>(null);
+  const meterIntervalRef = useRef<NodeJS.Timeout | null>(null);
+  const keepAliveIntervalRef = useRef<NodeJS.Timeout | null>(null);
+  const pendingBlobsRef = useRef<Blob[]>([]);
+  const isListeningRef = useRef(false);
 
-  const [caption, setCaption] = useState<string | null>();
-  const [lastFinalTranscript, setLastFinalTranscript] = useState<string>("");
-  const [currentInterimTranscript, setCurrentInterimTranscript] = useState<string>("");
-  const [currentAudioSource, setCurrentAudioSource] = useState<'microphone' | 'system' | 'mixed'>('mixed');
+  const addTextRef = useRef(addTextinTranscription);
+  addTextRef.current = addTextinTranscription;
 
-  // Effect to handle video stream updates
+  const onStatusChangeRef = useRef(onStatusChange);
+  onStatusChangeRef.current = onStatusChange;
+
   useEffect(() => {
-    if (screenVideoStream && videoRef.current) {
-      console.log("Setting video source:", screenVideoStream);
-      setVideoLoaded(false); // Reset loading state
+    onStatusChangeRef.current?.({
+      isConnected,
+      isListening,
+      audioLevel,
+      captureMode,
+      error: errorMsg,
+    });
+  }, [isConnected, isListening, audioLevel, captureMode, errorMsg]);
+
+  useEffect(() => {
+    if (screenVideoStream && videoRef.current && !isPreviewMinimized) {
       videoRef.current.srcObject = screenVideoStream;
-      videoRef.current.play().catch((error) => {
-        console.error("Video play error in effect:", error);
-        setVideoLoaded(false);
-      });
+      videoRef.current.play().catch(() => {});
     }
-  }, [screenVideoStream]);
+  }, [screenVideoStream, isPreviewMinimized]);
 
-  const toggleRecorderTranscriber = useCallback(async () => {
-    if (microphone && (userMedia || microphoneStream)) {
-      // Stop all recording
-      microphone.stop();
-      setRecorderTranscriber(null);
-      
-      if (microphoneStream) {
-        microphoneStream.getTracks().forEach(track => track.stop());
-        setMicrophoneStream(null);
-      }
-      if (systemAudioStream) {
-        systemAudioStream.getTracks().forEach(track => track.stop());
-        setSystemAudioStream(null);
-      }
-      if (screenVideoStream) {
-        screenVideoStream.getTracks().forEach(track => track.stop());
-        setScreenVideoStream(null);
-      }
-      if (userMedia) {
-        userMedia.getTracks().forEach(track => track.stop());
-        setUserMedia(null);
-      }
-      
-      // Clear video preview
-      if (videoRef.current) {
-        videoRef.current.srcObject = null;
-      }
-      setVideoLoaded(false);
-    } else {
+  const stopRecording = useCallback(() => {
+    if (meterIntervalRef.current) {
+      clearInterval(meterIntervalRef.current);
+      meterIntervalRef.current = null;
+    }
+    if (keepAliveIntervalRef.current) {
+      clearInterval(keepAliveIntervalRef.current);
+      keepAliveIntervalRef.current = null;
+    }
+
+    if (mediaRecorderRef.current && mediaRecorderRef.current.state !== "inactive") {
       try {
-        // Get screen sharing with both video and audio
-        const displayMedia = await navigator.mediaDevices.getDisplayMedia({
-          video: {
-            width: { ideal: 1920 },
-            height: { ideal: 1080 }
-          },
-          audio: true,
-        });
+        mediaRecorderRef.current.stop();
+      } catch {}
+    }
+    mediaRecorderRef.current = null;
 
-        console.log("Display media tracks:", displayMedia.getTracks());
-        console.log("Video tracks:", displayMedia.getVideoTracks());
-        console.log("Audio tracks:", displayMedia.getAudioTracks());
+    if (connectionRef.current) {
+      try {
+        connectionRef.current.finish();
+      } catch {}
+      connectionRef.current = null;
+    }
 
-        // Extract video stream for preview
-        const videoTracks = displayMedia.getVideoTracks();
-        if (videoTracks.length > 0) {
-          const videoStream = new MediaStream(videoTracks);
-          setScreenVideoStream(videoStream);
-          
-          // Display video preview
-          if (videoRef.current) {
-            videoRef.current.srcObject = videoStream;
-            console.log("Video element src set:", videoRef.current.srcObject);
-            videoRef.current.play().catch((error) => {
-              console.error("Video play error:", error);
-            });
-          }
-        } else {
-          console.warn("No video tracks available, trying original stream");
-          // Fallback: use the original display media stream
-          setScreenVideoStream(displayMedia);
-          if (videoRef.current) {
-            videoRef.current.srcObject = displayMedia;
-            videoRef.current.play().catch((error) => {
-              console.error("Fallback video play error:", error);
-            });
-          }
-        }
+    activeStreamsRef.current.forEach((stream) => {
+      stream.getTracks().forEach((track) => {
+        track.onended = null;
+        track.stop();
+      });
+    });
+    activeStreamsRef.current = [];
 
-        // Extract audio stream for transcription (interviewer only)
-        const audioOnlyStream = new MediaStream(displayMedia.getAudioTracks());
-        setSystemAudioStream(audioOnlyStream);
+    if (audioContextRef.current) {
+      audioContextRef.current.close().catch(() => {});
+      audioContextRef.current = null;
+    }
 
-        // Use only system audio (interviewer) for transcription
-        const hasSystemAudio = audioOnlyStream.getAudioTracks().length > 0;
-        
-        if (hasSystemAudio) {
-          setCurrentAudioSource('system');
-          setUserMedia(audioOnlyStream);
+    if (videoRef.current) {
+      videoRef.current.srcObject = null;
+    }
 
-          // Start recording the system audio stream only
-          const mic = new MediaRecorder(audioOnlyStream);
-          mic.start(500);
+    pendingBlobsRef.current = [];
+    isListeningRef.current = false;
+    setScreenVideoStream(null);
+    setIsConnected(false);
+    setIsListening(false);
+    setIsConnecting(false);
+    setCaptureMode(null);
+    setAudioLevel(0);
+    setInterimCaption("");
+  }, []);
 
-          mic.onstart = () => {
-            setMicOpen(true);
-          };
+  // Clean up on real page unload
+  useEffect(() => {
+    return () => {
+      stopRecording();
+    };
+  }, [stopRecording]);
 
-          mic.onstop = () => {
-            setMicOpen(false);
-            // Reset transcript state when stopping
-            setLastFinalTranscript("");
-            setCurrentInterimTranscript("");
-            setCaption(null);
-            transcriptionManager.reset(); // Reset the transcription manager
-          };
+  const fetchDeepgramKey = async (): Promise<string> => {
+    const storedPin = typeof window !== "undefined" ? localStorage.getItem("app_pin_auth") || "" : "";
+    const res = await fetch("/api/deepgram", {
+      method: "GET",
+      headers: {
+        "x-app-pin": storedPin,
+      },
+      cache: "no-store",
+    });
 
-          mic.ondataavailable = (e) => {
-            add(e.data);
-          };
+    const data = await res.json();
+    if (!res.ok || !data?.key) {
+      throw new Error(data?.error || "Failed to fetch Deepgram transcription key.");
+    }
+    return data.key;
+  };
 
-          setRecorderTranscriber(mic);
-        } else {
-          alert("No system audio detected. Please ensure your screen sharing includes audio.");
-        }
-      } catch (error) {
-        console.error("Error accessing media devices:", error);
-        alert("Please grant permission to access your microphone and screen audio.");
+  const setupAudioMeter = (audioCtx: AudioContext, sourceNode: AudioNode) => {
+    const analyser = audioCtx.createAnalyser();
+    analyser.fftSize = 256;
+    sourceNode.connect(analyser);
+
+    const bufferLength = analyser.frequencyBinCount;
+    const dataArray = new Uint8Array(bufferLength);
+
+    meterIntervalRef.current = setInterval(() => {
+      analyser.getByteTimeDomainData(dataArray);
+      let sumSquares = 0;
+      for (let i = 0; i < bufferLength; i++) {
+        const normalized = (dataArray[i] - 128) / 128;
+        sumSquares += normalized * normalized;
       }
-    }
-  }, [add, microphone, userMedia, microphoneStream, systemAudioStream, screenVideoStream]);
+      const rms = Math.sqrt(sumSquares / bufferLength);
+      const level = Math.min(100, Math.round(rms * 400));
+      setAudioLevel(level);
+    }, 100);
+  };
 
-  useEffect(() => {
-    console.log({ apiKey });
-    if (apiKey) return;
-    // if (isRendered.current) return;
-    isRendered.current = true;
-    console.log("using main api key");
-    
-    // Use the main API key directly instead of creating temporary keys
-    setApiKey({ 
-      key: "99219f054eaf24d0d40c27ad48d6586c2333c45b",
-      api_key_id: "main-key",
-      scopes: ["usage:write"],
-      created: new Date().toISOString()
-    } as CreateProjectKeyResponse);
-    setLoadingKey(false);
-  }, [apiKey]);
+  const startDeepgramStream = async (audioStreamToRecord: MediaStream, mode: "call" | "mic") => {
+    const dgKey = await fetchDeepgramKey();
+    const deepgram = createClient(dgKey);
 
-  useEffect(() => {
-    if (apiKey && "key" in apiKey) {
-      console.log("connecting to deepgram");
-      const deepgram = createClient(apiKey?.key ?? "");
-      const connection = deepgram.listen.live({
-        model: "nova-2",
-        interim_results: true,
-        smart_format: true,
-        punctuate: true,
-        diarize: false, // Disable speaker diarization to reduce processing
-        utterance_end_ms: 1000, // Wait 1 second of silence before finalizing
-        vad_events: true, // Voice activity detection
-        endpointing: 300, // Shorter endpointing for faster results
-      });
+    const connection = deepgram.listen.live({
+      model: "nova-2",
+      language: "en",
+      interim_results: true,
+      smart_format: true,
+      punctuate: true,
+      diarize: false,
+      utterance_end_ms: 1000,
+      vad_events: true,
+      endpointing: 350,
+    });
 
-      connection.on(LiveTranscriptionEvents.Open, () => {
-        console.log("connection established");
-        setListening(true);
-      });
+    connectionRef.current = connection;
 
-      connection.on(LiveTranscriptionEvents.Close, () => {
-        console.log("connection closed");
-        setListening(false);
-        setApiKey(null);
-        setConnection(null);
-      });
+    connection.on(LiveTranscriptionEvents.Open, () => {
+      isListeningRef.current = true;
+      setIsListening(true);
+      setIsConnected(true);
+      setIsConnecting(false);
+      setCaptureMode(mode);
 
-      connection.on(LiveTranscriptionEvents.Transcript, (data) => {
-        const words = data.channel.alternatives[0].words;
-        const caption = words
-          .map((word: any) => word.punctuated_word ?? word.word)
-          .join(" ");
-        
-        if (caption && caption.trim().length > 0) {
-          const isFinal = data.is_final;
-          
-          // Always update the display caption for user feedback
-          setCaption(caption);
-          
-          // Always mark as 'external' (interviewer) since we're only capturing system audio
-          const detectedSpeaker = 'external';
-          
-          // Only add final transcripts to prevent duplicates
-          if (isFinal && transcriptionManager.shouldAddTranscript(caption, isFinal, detectedSpeaker)) {
-            console.log("Adding final transcript (Interviewer):", caption);
-            addTextinTranscription(caption, detectedSpeaker);
-            setLastFinalTranscript(caption);
-          } else if (!isFinal) {
-            // Update interim display
-            setCurrentInterimTranscript(caption);
-            console.log("Interim transcript (Interviewer):", caption);
+      // Flush any audio buffered while WebSocket was connecting
+      while (pendingBlobsRef.current.length > 0) {
+        const blob = pendingBlobsRef.current.shift();
+        if (blob) {
+          try {
+            connection.send(blob);
+          } catch {}
+        }
+      }
+
+      // Send keepAlive every 5 seconds during silence so Deepgram never drops WebSocket
+      keepAliveIntervalRef.current = setInterval(() => {
+        try {
+          if (isListeningRef.current && connectionRef.current) {
+            connectionRef.current.keepAlive();
+          }
+        } catch {}
+      }, 5000);
+    });
+
+    connection.on(LiveTranscriptionEvents.Transcript, (data) => {
+      const alt = data?.channel?.alternatives?.[0];
+      if (!alt) return;
+
+      const caption =
+        alt.words && alt.words.length > 0
+          ? alt.words.map((w: any) => w.punctuated_word ?? w.word).join(" ")
+          : alt.transcript || "";
+
+      if (caption && caption.trim().length > 0) {
+        if (data.is_final) {
+          setInterimCaption("");
+          const speaker = mode === "mic" ? "user" : "external";
+          if (transcriptionManager.shouldAddTranscript(caption, true, speaker)) {
+            addTextRef.current(caption, speaker);
+          }
+        } else {
+          setInterimCaption(caption);
+        }
+      }
+    });
+
+    connection.on(LiveTranscriptionEvents.Error, (err) => {
+      console.error("Deepgram error:", err);
+      setErrorMsg("Live transcription error. Check Deepgram key/credits or reconnect.");
+    });
+
+    connection.on(LiveTranscriptionEvents.Close, () => {
+      isListeningRef.current = false;
+      setIsListening(false);
+    });
+
+    // Pick supported audio mime type for Chrome / Edge
+    const mimeType = MediaRecorder.isTypeSupported("audio/webm;codecs=opus")
+      ? "audio/webm;codecs=opus"
+      : MediaRecorder.isTypeSupported("audio/webm")
+      ? "audio/webm"
+      : "";
+
+    const recorder = mimeType
+      ? new MediaRecorder(audioStreamToRecord, { mimeType })
+      : new MediaRecorder(audioStreamToRecord);
+
+    recorder.ondataavailable = (e) => {
+      if (e.data && e.data.size > 0) {
+        if (isListeningRef.current && connectionRef.current) {
+          try {
+            connectionRef.current.send(e.data);
+          } catch {}
+        } else {
+          pendingBlobsRef.current.push(e.data);
+          if (pendingBlobsRef.current.length > 20) {
+            pendingBlobsRef.current.shift();
           }
         }
-      });
-
-      setConnection(connection);
-      setLoading(false);
-    }
-  }, [apiKey]);
-
-  useEffect(() => {
-    const processQueue = async () => {
-      if (size > 0 && !isProcessing) {
-        setProcessing(true);
-
-        if (isListening) {
-          const blob = first;
-          connection?.send(blob);
-          remove();
-        }
-
-        const waiting = setTimeout(() => {
-          clearTimeout(waiting);
-          setProcessing(false);
-        }, 250);
       }
     };
 
-    processQueue();
-  }, [connection, queue, remove, first, size, isProcessing, isListening]);
+    recorder.start(250);
+    mediaRecorderRef.current = recorder;
+  };
 
-  if (isLoadingKey)
-    return (
-      <span className="w-full p-2 text-center text-xs bg-red-500 text-white">
-        Loading temporary API key...
-      </span>
-    );
-  if (isLoading)
-    return (
-      <span className="w-full p-2 text-center text-xs bg-red-500 text-white">
-        Loading the app...
-      </span>
-    );
+  const connectCallAudio = async () => {
+    if (isConnected || isConnecting) {
+      stopRecording();
+      return;
+    }
+
+    setErrorMsg(null);
+    setIsConnecting(true);
+
+    try {
+      // Request display media optimized for Meet/Zoom/Teams + Headphones
+      const displayMedia = await navigator.mediaDevices.getDisplayMedia({
+        video: {
+          width: { ideal: 1280 },
+          height: { ideal: 720 },
+          frameRate: { ideal: 5 },
+        },
+        audio: {
+          echoCancellation: false,
+          noiseSuppression: false,
+          autoGainControl: false,
+          // @ts-ignore - Keep audio playing in user's headphones!
+          suppressLocalAudioPlayback: false,
+        },
+        // @ts-ignore - Chrome/Edge hints for system audio
+        systemAudio: "include",
+        surfaceSwitching: "include",
+        selfBrowserSurface: "exclude",
+      });
+
+      activeStreamsRef.current.push(displayMedia);
+
+      const audioTracks = displayMedia.getAudioTracks();
+      if (audioTracks.length === 0) {
+        displayMedia.getTracks().forEach((t) => t.stop());
+        activeStreamsRef.current = [];
+        setIsConnecting(false);
+        setErrorMsg(
+          'No audio shared! Please tick "Also share tab audio" (for Chrome Tab) OR "Also share system audio" (for Entire Screen / Zoom & Teams Desktop App).'
+        );
+        return;
+      }
+
+      // Stop gracefully if user clicks Chrome's native "Stop sharing" bar
+      displayMedia.getTracks().forEach((track) => {
+        track.onended = () => {
+          stopRecording();
+        };
+      });
+
+      const videoTracks = displayMedia.getVideoTracks();
+      if (videoTracks.length > 0) {
+        setScreenVideoStream(new MediaStream(videoTracks));
+      }
+
+      // Build audio processing graph (handles system audio + optional mic mix + live level meter)
+      const audioCtx = new AudioContext();
+      audioContextRef.current = audioCtx;
+      if (audioCtx.state === "suspended") {
+        await audioCtx.resume();
+      }
+
+      const destination = audioCtx.createMediaStreamDestination();
+      const systemSource = audioCtx.createMediaStreamSource(new MediaStream(audioTracks));
+      systemSource.connect(destination);
+      setupAudioMeter(audioCtx, systemSource);
+
+      if (includeMic) {
+        try {
+          const micStream = await navigator.mediaDevices.getUserMedia({
+            audio: {
+              echoCancellation: true,
+              noiseSuppression: true,
+              autoGainControl: true,
+            },
+          });
+          activeStreamsRef.current.push(micStream);
+          const micSource = audioCtx.createMediaStreamSource(micStream);
+          micSource.connect(destination);
+        } catch (micErr) {
+          console.warn("Could not include microphone:", micErr);
+        }
+      }
+
+      await startDeepgramStream(destination.stream, "call");
+    } catch (error: any) {
+      console.error("Call audio connect error:", error);
+      stopRecording();
+      if (error?.name !== "AbortError" && error?.name !== "NotAllowedError") {
+        setErrorMsg(error?.message || "Failed to connect call audio.");
+      } else if (error?.name === "NotAllowedError") {
+        setErrorMsg("Permission cancelled. Click Connect and select a Tab or Entire Screen with audio.");
+      }
+    }
+  };
+
+  const connectMicOnly = async () => {
+    if (isConnected || isConnecting) {
+      stopRecording();
+      return;
+    }
+
+    setErrorMsg(null);
+    setIsConnecting(true);
+
+    try {
+      const micStream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+        },
+      });
+      activeStreamsRef.current.push(micStream);
+
+      micStream.getTracks().forEach((track) => {
+        track.onended = () => stopRecording();
+      });
+
+      const audioCtx = new AudioContext();
+      audioContextRef.current = audioCtx;
+      if (audioCtx.state === "suspended") {
+        await audioCtx.resume();
+      }
+
+      const micSource = audioCtx.createMediaStreamSource(micStream);
+      setupAudioMeter(audioCtx, micSource);
+
+      await startDeepgramStream(micStream, "mic");
+    } catch (error: any) {
+      console.error("Mic connect error:", error);
+      stopRecording();
+      setErrorMsg(error?.message || "Could not access microphone.");
+    }
+  };
 
   return (
-    <div className="w-full relative">
-      <div className="grid mt-2 align-middle items-center gap-2">
+    <div className="w-full space-y-2.5">
+      {/* Primary Action Buttons */}
+      <div className="flex flex-wrap items-center gap-2">
         <Button
-          className="h-9 bg-green-600 hover:bg-green-800 text-white"
+          type="button"
+          className={`flex-1 h-9 text-xs font-semibold text-white transition-colors ${
+            isConnected
+              ? "bg-red-600 hover:bg-red-700"
+              : "bg-emerald-600 hover:bg-emerald-700"
+          }`}
           size="sm"
-          variant="outline"
-          onClick={() => toggleRecorderTranscriber()}
+          disabled={isConnecting}
+          onClick={connectCallAudio}
         >
-          {!micOpen ? (
-            <div className="flex items-center">
-              <MicIcon className="h-4 w-4 -translate-x-0.5 mr-2" />
-              Connect
-            </div>
+          {isConnecting ? (
+            "Connecting Audio..."
+          ) : isConnected ? (
+            <span className="flex items-center gap-1.5">
+              <MicOff className="h-3.5 w-3.5" />
+              Disconnect Audio
+            </span>
           ) : (
-            <div className="flex items-center">
-              <MicOffIcon className="h-4 w-4 -translate-x-0.5 mr-2" />
-              Disconnect
-            </div>
+            <span className="flex items-center gap-1.5">
+              <Monitor className="h-3.5 w-3.5" />
+              Connect Call Audio (Meet / Zoom / Teams)
+            </span>
           )}
         </Button>
-        {micOpen && (
-          <div className="text-xs text-gray-600 mt-1">
-            🎙️ Interviewer audio transcription active
-          </div>
-        )}
-        
-        {/* Screen Sharing Preview */}
-        {screenVideoStream && (
-          <div className="mt-4 p-4 border border-gray-300 bg-gray-50 shadow-sm">
-            <div className="flex items-center justify-between mb-3">
-              <h3 className="text-sm font-semibold text-gray-800 flex items-center gap-2">
-                <span className="w-2 h-2 bg-green-500 rounded-full animate-pulse"></span>
-                Screen Share Preview
-              </h3>
-              <div className="flex items-center gap-2">
-                <span className="text-xs text-green-700 bg-green-100 px-3 py-1 font-medium border border-green-200">
-                  ● Live
-                </span>
-                <button
-                  onClick={() => setIsPreviewMinimized(!isPreviewMinimized)}
-                  className="text-xs text-gray-600 hover:text-gray-800 px-3 py-1 border border-gray-200 bg-white hover:bg-gray-50 transition-colors"
-                >
-                  {isPreviewMinimized ? "Show" : "Hide"}
-                </button>
-              </div>
-            </div>
-            {!isPreviewMinimized && (
-              <>
-                <div className="relative">
-                  <video
-                    ref={videoRef}
-                    className="w-full h-64 bg-black border-2 border-gray-200 object-contain shadow-inner"
-                    muted
-                    playsInline
-                    autoPlay
-                    controls={false}
-                    onLoadedMetadata={() => {
-                      console.log("Video metadata loaded");
-                      setVideoLoaded(true);
-                    }}
-                    onError={(e) => {
-                      console.error("Video error:", e);
-                      setVideoLoaded(false);
-                    }}
-                    onCanPlay={() => console.log("Video can play")}
-                  />
-                  {!videoLoaded && screenVideoStream && (
-                    <div className="absolute inset-0 flex items-center justify-center bg-gray-900 bg-opacity-75 text-white border-2 border-gray-200">
-                      <div className="text-center">
-                        <div className="animate-spin text-2xl mb-2">⏳</div>
-                        <p className="text-sm">Loading screen preview...</p>
-                      </div>
-                    </div>
-                  )}
-                </div>
-                <p className="text-xs text-gray-600 mt-3 text-center bg-white px-3 py-2 border">
-                   Capturing interviewer screen and audio for AI analysis
-                  {videoLoaded && <span className="text-green-600 ml-2">✓ Video loaded</span>}
-                </p>
-              </>
-            )}
-            {isPreviewMinimized && (
-              <div className="text-center py-6">
-                <div className="text-2xl mb-2">📱</div>
-                <p className="text-xs text-gray-600">
-                  Preview minimized - Click &ldquo;Show&rdquo; to display screen sharing
-                </p>
-              </div>
-            )}
-          </div>
+
+        {!isConnected && (
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={isConnecting}
+            onClick={connectMicOnly}
+            className="h-9 px-3 text-xs border-slate-200 text-slate-700 hover:bg-slate-100"
+            title="Test transcription using only your microphone"
+          >
+            <Mic className="h-3.5 w-3.5 mr-1" />
+            Mic Test
+          </Button>
         )}
       </div>
-      <div
-        className="z-20 text-white flex shrink-0 grow-0 justify-around items-center 
-                  fixed bottom-0 right-5 rounded-xl mr-1 mb-5 lg:mr-5 lg:mb-5 xl:mr-10 xl:mb-10 gap-3 
-                  bg-gray-800 px-4 py-2 shadow-lg border border-gray-700"
-      >
-        <span className={cn("text-sm font-medium", {
-          "text-green-400": isListening,
-          "text-gray-400": !isListening
-        })}>
-          {isListening
-            ? "🎙️ Interviewer Connected"
-            : "⏳ Connecting..."}
-        </span>
-        <MicIcon
-          className={cn("h-4 w-4 transition-all duration-300", {
-            "fill-green-400 drop-shadow-glowBlue animate-pulse": isListening,
-            "fill-gray-400": !isListening,
-          })}
-        />
+
+      {/* Include Mic Checkbox */}
+      {!isConnected && (
+        <label className="flex items-center gap-2 text-[11px] text-slate-600 cursor-pointer select-none">
+          <input
+            type="checkbox"
+            checked={includeMic}
+            onChange={(e) => setIncludeMic(e.target.checked)}
+            className="rounded border-slate-300 text-blue-600 focus:ring-blue-500"
+          />
+          <span>Also include my Microphone (optional — leave unchecked to transcribe interviewer only)</span>
+        </label>
+      )}
+
+      {/* Error Notice */}
+      {errorMsg && (
+        <div className="flex items-start gap-2 p-2.5 rounded-lg bg-red-50 border border-red-200 text-red-700 text-[11px] leading-snug">
+          <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-red-600" />
+          <span>{errorMsg}</span>
+        </div>
+      )}
+
+      {/* Live Audio Signal Meter when Connected */}
+      {isConnected && (
+        <div className="p-2.5 rounded-lg bg-white border border-slate-200 space-y-2">
+          <div className="flex items-center justify-between text-[11px]">
+            <span className="flex items-center gap-1.5 font-medium text-slate-700">
+              <Volume2 className="w-3.5 h-3.5 text-emerald-600" />
+              Audio Signal ({captureMode === "mic" ? "Microphone" : "System / Call"})
+            </span>
+            <span className={`font-medium ${audioLevel > 4 ? "text-emerald-600" : "text-amber-600"}`}>
+              {audioLevel > 4 ? "● Receiving Audio" : "Waiting for speech..."}
+            </span>
+          </div>
+
+          <div className="w-full h-2 bg-slate-100 rounded-full overflow-hidden">
+            <div
+              className="h-full bg-emerald-500 transition-all duration-100 rounded-full"
+              style={{ width: `${Math.max(3, audioLevel)}%` }}
+            />
+          </div>
+
+          {interimCaption && (
+            <p className="text-[11px] text-slate-500 italic truncate">
+              Hearing: &ldquo;{interimCaption}&rdquo;
+            </p>
+          )}
+        </div>
+      )}
+
+      {/* Compact Guide for Zoom / Teams Desktop App + Headphones */}
+      <div className="p-2.5 rounded-lg bg-blue-50/70 border border-blue-200/70 text-[11px] text-slate-700 space-y-1">
+        <div className="flex items-center gap-1.5 font-semibold text-blue-800">
+          <Headphones className="w-3.5 h-3.5" />
+          <span>Zoom / MS Teams Desktop &amp; Browser Setup:</span>
+        </div>
+        <ul className="list-disc pl-4 space-y-0.5 text-slate-600">
+          <li>
+            <strong>Google Meet / Zoom Web / Teams Web:</strong> Select{" "}
+            <strong>&ldquo;Chrome Tab&rdquo;</strong> &rarr; pick meeting tab &rarr; tick{" "}
+            <strong>&ldquo;Also share tab audio&rdquo;</strong>.
+          </li>
+          <li>
+            <strong>Zoom App / MS Teams Desktop App (+ Headphones):</strong> Select{" "}
+            <strong>&ldquo;Entire Screen&rdquo;</strong> &rarr; tick{" "}
+            <strong>&ldquo;Also share system audio&rdquo;</strong>. (Windows does not capture audio from single app windows, only Entire Screen or Chrome Tab).
+          </li>
+        </ul>
       </div>
+
+      {/* Optional Minimized Screen Share Preview */}
+      {screenVideoStream && (
+        <div className="p-2 border border-slate-200 rounded-lg bg-white">
+          <div className="flex items-center justify-between">
+            <span className="text-[11px] font-medium text-slate-600 flex items-center gap-1.5">
+              <span className="w-2 h-2 bg-emerald-500 rounded-full animate-pulse"></span>
+              Screen Capture Active
+            </span>
+            <button
+              type="button"
+              onClick={() => setIsPreviewMinimized(!isPreviewMinimized)}
+              className="text-[11px] text-blue-600 hover:underline"
+            >
+              {isPreviewMinimized ? "Show Preview" : "Hide Preview"}
+            </button>
+          </div>
+          {!isPreviewMinimized && (
+            <video
+              ref={videoRef}
+              className="w-full h-36 mt-2 bg-black rounded object-contain"
+              muted
+              playsInline
+              autoPlay
+              controls={false}
+            />
+          )}
+        </div>
+      )}
     </div>
   );
 }

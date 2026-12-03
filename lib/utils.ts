@@ -27,19 +27,23 @@ ${conversation}
 Answer to speak out loud:`;
 }
 
-export function buildKnowledgeCheckPrompt(conversation: string) {
-  return `Analyze this interview transcript snippet. Determine if there is a technical interview question being asked that can be answered from core engineering knowledge, or if it strictly requires private resume/document/web context.
+export function buildKnowledgeCheckPrompt(conversation: string, hasPdfsEnabled: boolean = true) {
+  return `Analyze this interview question/transcript. Determine whether you can answer directly from software engineering knowledge, OR if external search is genuinely required.
 
 Conversation:
 ${conversation}
 
-Respond with ONLY one of these formats:
-- "KNOWN: [brief answer summary]" - if it is a general technical question (e.g. JS, React, SQL, system design, data structures, backend, cloud concepts).
-- "NEED_CONTEXT: [what info needed]" - if it asks about personal background, specific past projects, or private company policies.`;
+Rules:
+- Return "KNOWN: [short summary]" for all standard technical, coding, architecture, database, cloud, DevOps, behavioral, or general engineering questions.
+${hasPdfsEnabled
+  ? '- Return "NEED_CONTEXT: [info needed]" ONLY if it explicitly asks about the candidate\'s personal resume/uploaded PDF documents/projects OR requires up-to-date real-time web news.'
+  : '- Return "NEED_CONTEXT: [info needed]" ONLY if it requires up-to-date real-time web news (latest releases/events). Do NOT request personal PDF/document context because none are active.'}
+
+Respond ONLY with "KNOWN: ..." or "NEED_CONTEXT: ...":`;
 }
 
 export function buildRAGPrompt(bg: string | undefined, conversation: string, extractedQuestion: string, context: string) {
-  return `You are an elite Senior Software Engineer answering a live technical interview question right now using reference context from documents and your deep engineering expertise.
+  return `You are an elite Senior Software Engineer answering a live technical interview question right now using reference context and your deep engineering expertise.
 Provide the EXACT words and structured speaking points the candidate should speak aloud.
 
 CRITICAL RULES:
