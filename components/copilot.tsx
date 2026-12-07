@@ -181,7 +181,7 @@ export function Copilot({ addInSavedData }: CopilotProps) {
   const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
   const [stealthMode, setStealthMode] = useState<boolean>(false);
   const [autoProcess, setAutoProcess] = useState<boolean>(true);
-  const [modelProvider, setModelProvider] = useState<"groq" | "claude">("claude");
+  const [modelProvider, setModelProvider] = useState<"groq" | "claude">("groq");
   const [leftTab, setLeftTab] = useState<"captions" | "setup" | "resume">("captions");
   const [isCopied, setIsCopied] = useState(false);
   const [manualQuestion, setManualQuestion] = useState<string>("");
@@ -283,11 +283,21 @@ export function Copilot({ addInSavedData }: CopilotProps) {
           ) {
             triggerAnswer(textToProcess);
           }
-        }, 1500);
+        }, 950);
       }
     },
     [autoProcess, triggerAnswer]
   );
+
+  // Keep completion serverless route warm to avoid Vercel cold-start latency
+  useEffect(() => {
+    const warmServer = () => {
+      fetch("/api/completion", { method: "GET", cache: "no-store" }).catch(() => {});
+    };
+    warmServer();
+    const intervalId = setInterval(warmServer, 180000);
+    return () => clearInterval(intervalId);
+  }, []);
 
   // Keyboard shortcuts
   useEffect(() => {

@@ -8,6 +8,14 @@ export const runtime = "nodejs";
 export const maxDuration = 60;
 export const dynamic = "force-dynamic";
 
+// Lightweight warmup handler to prevent Vercel serverless cold starts
+export async function GET() {
+  return new Response(JSON.stringify({ ok: true, ts: Date.now() }), {
+    status: 200,
+    headers: { "Content-Type": "application/json", "Cache-Control": "no-store" },
+  });
+}
+
 function stripThinkingTags(text: string): string {
   return text.replace(/<think>[\s\S]*?<\/think>/gi, "").trim();
 }
@@ -58,12 +66,14 @@ async function* filterThinkStream(source: AsyncIterable<string>): AsyncGenerator
   }
 }
 
+let claudeAuthFailed = false;
+
 async function getLLMStream(
   prompt: string,
   provider: string = "groq"
 ): Promise<{ stream: AsyncIterable<string>; modelUsed: string }> {
-  // Tier 1: Try Anthropic Claude if requested and configured
-  if (provider === "claude" && process.env.ANTHROPIC_API_KEY) {
+  // Tier 1: Try Anthropic Claude if requested, configured, and not known-invalid auth
+  if (provider === "claude" && process.env.ANTHROPIC_API_KEY && !claudeAuthFailed) {
     try {
       console.log("🤖 Streaming using Anthropic Claude...");
       const claudeStream = await streamClaude(prompt);
@@ -76,7 +86,11 @@ async function getLLMStream(
       })();
       return { stream, modelUsed: "Claude" };
     } catch (claudeErr) {
-      console.warn("⚠️ Claude failed, falling back to Groq:", (claudeErr as Error)?.message);
+      const msg = (claudeErr as Error)?.message || "";
+      if (msg.includes("401") || msg.includes("authentication_error")) {
+        claudeAuthFailed = true;
+      }
+      console.warn("⚠️ Claude failed, falling back to Groq:", msg);
     }
   }
 
@@ -90,7 +104,7 @@ async function getLLMStream(
           messages: [{ role: "user", content: prompt }],
           model: modelId,
           temperature: 0.6,
-          max_tokens: 1500,
+          max_tokens: 750,
           stream: true,
         });
 
@@ -172,30 +186,38 @@ export async function POST(req: Request) {
   }
 
   if (flag === FLAGS.COPILOT) {
-    // Step 1: Fast Knowledge Routing Check
+    // Step 1: Zero-latency routing when PDFs are disabled; fast check only when PDFs are active
     let hasKnowledge = true;
+    const needsLiveWebSearch = /\b(2025|2026|latest release|current price|today'?s|breaking news)\b/i.test(transcribe);
 
-    try {
-      if (process.env.GROQ_API_KEY) {
-        const knowledgeCheck = await groq.chat.completions.create({
-          messages: [
-            {
-              role: "user",
-              content: buildKnowledgeCheckPrompt(transcribe, Boolean(usePdfKnowledge)),
-            },
-          ],
-          model: GROQ_MODEL,
-          temperature: 0.1,
-          max_tokens: 150,
-          stream: false,
-        });
-        const rawDecision = knowledgeCheck.choices[0]?.message?.content || "";
-        const cleanedDecision = stripThinkingTags(rawDecision);
-        hasKnowledge = !cleanedDecision.toUpperCase().startsWith("NEED_CONTEXT:");
-      }
-    } catch (error) {
-      console.warn("Knowledge check skipped, defaulting to direct AI knowledge:", error);
+    if (!usePdfKnowledge && !needsLiveWebSearch) {
+      // Skip extra LLM round-trip completely (~500ms saved!)
       hasKnowledge = true;
+    } else if (needsLiveWebSearch) {
+      hasKnowledge = false;
+    } else {
+      try {
+        if (process.env.GROQ_API_KEY) {
+          const knowledgeCheck = await groq.chat.completions.create({
+            messages: [
+              {
+                role: "user",
+                content: buildKnowledgeCheckPrompt(transcribe, Boolean(usePdfKnowledge)),
+              },
+            ],
+            model: GROQ_MODEL,
+            temperature: 0.1,
+            max_tokens: 40,
+            stream: false,
+          });
+          const rawDecision = knowledgeCheck.choices[0]?.message?.content || "";
+          const cleanedDecision = stripThinkingTags(rawDecision);
+          hasKnowledge = !cleanedDecision.toUpperCase().startsWith("NEED_CONTEXT:");
+        }
+      } catch (error) {
+        console.warn("Knowledge check skipped, defaulting to direct AI knowledge:", error);
+        hasKnowledge = true;
+      }
     }
 
     console.log("🧠 Routing Decision:", hasKnowledge ? "DIRECT_AI" : "RAG", "| PDF Enabled:", usePdfKnowledge);

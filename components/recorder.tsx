@@ -186,9 +186,9 @@ export default function RecorderTranscriber({
       smart_format: true,
       punctuate: true,
       diarize: false,
-      utterance_end_ms: 1000,
+      utterance_end_ms: 800,
       vad_events: true,
-      endpointing: 350,
+      endpointing: 250,
     });
 
     connectionRef.current = connection;
