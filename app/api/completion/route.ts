@@ -2,7 +2,12 @@ import groq, { GROQ_MODEL } from "@/lib/groq";
 import { streamClaude } from "@/lib/claude";
 import genAI from "@/lib/gemini";
 import { FLAGS } from "@/lib/types";
-import { buildPrompt, buildSummerizerPrompt, buildRAGPrompt, buildKnowledgeCheckPrompt } from "@/lib/utils";
+import {
+  buildPrompt,
+  buildSummerizerPrompt,
+  buildRAGPrompt,
+  InterviewProfileMode,
+} from "@/lib/utils";
 
 export const runtime = "nodejs";
 export const maxDuration = 60;
@@ -176,7 +181,17 @@ export async function POST(req: Request) {
     prompt: transcribe,
     modelProvider = "groq",
     usePdfKnowledge = true,
-  } = body;
+    profileMode = "ielts",
+    pdfContext = "",
+  } = body as {
+    bg?: string;
+    flag: FLAGS;
+    prompt: string;
+    modelProvider?: "groq" | "claude";
+    usePdfKnowledge?: boolean;
+    profileMode?: InterviewProfileMode;
+    pdfContext?: string;
+  };
 
   if (!transcribe || typeof transcribe !== "string" || !transcribe.trim()) {
     return new Response(JSON.stringify({ error: "Empty question or transcript" }), {
@@ -186,54 +201,43 @@ export async function POST(req: Request) {
   }
 
   if (flag === FLAGS.COPILOT) {
-    // Step 1: Zero-latency routing when PDFs are disabled; fast check only when PDFs are active
-    let hasKnowledge = true;
     const needsLiveWebSearch = /\b(2025|2026|latest release|current price|today'?s|breaking news)\b/i.test(transcribe);
+    const hasInlinePdfContext = Boolean(usePdfKnowledge) && typeof pdfContext === "string" && pdfContext.trim().length > 0;
+    const shouldRunRemoteRAG = (!hasInlinePdfContext && Boolean(usePdfKnowledge)) || needsLiveWebSearch;
 
-    if (!usePdfKnowledge && !needsLiveWebSearch) {
-      // Skip extra LLM round-trip completely (~500ms saved!)
-      hasKnowledge = true;
-    } else if (needsLiveWebSearch) {
-      hasKnowledge = false;
-    } else {
-      try {
-        if (process.env.GROQ_API_KEY) {
-          const knowledgeCheck = await groq.chat.completions.create({
-            messages: [
-              {
-                role: "user",
-                content: buildKnowledgeCheckPrompt(transcribe, Boolean(usePdfKnowledge)),
-              },
-            ],
-            model: GROQ_MODEL,
-            temperature: 0.1,
-            max_tokens: 40,
-            stream: false,
-          });
-          const rawDecision = knowledgeCheck.choices[0]?.message?.content || "";
-          const cleanedDecision = stripThinkingTags(rawDecision);
-          hasKnowledge = !cleanedDecision.toUpperCase().startsWith("NEED_CONTEXT:");
-        }
-      } catch (error) {
-        console.warn("Knowledge check skipped, defaulting to direct AI knowledge:", error);
-        hasKnowledge = true;
-      }
-    }
-
-    console.log("🧠 Routing Decision:", hasKnowledge ? "DIRECT_AI" : "RAG", "| PDF Enabled:", usePdfKnowledge);
+    console.log(
+      "🧠 Routing:",
+      hasInlinePdfContext && !needsLiveWebSearch
+        ? "INSTANT_LOCAL_PDF"
+        : shouldRunRemoteRAG
+        ? "REMOTE_RAG"
+        : "DIRECT_AI",
+      "| Profile:",
+      profileMode
+    );
 
     let promptToSend = "";
     let ragCitations: any[] = [];
     let detectedQuestionTitle = "";
 
-    if (hasKnowledge) {
-      promptToSend = buildPrompt(bg, transcribe);
+    if (hasInlinePdfContext && !needsLiveWebSearch) {
+      // Zero-latency PDF context path (0ms Pinecone / 0ms Embedding delay!)
+      promptToSend = buildRAGPrompt(
+        bg,
+        transcribe,
+        transcribe.trim(),
+        pdfContext.trim(),
+        profileMode
+      );
+    } else if (!shouldRunRemoteRAG) {
+      promptToSend = buildPrompt(bg, transcribe, profileMode);
     } else {
       try {
         const { ragOrchestrator } = await import("@/lib/agents/ragOrchestrator");
         const ragData = await ragOrchestrator.processTranscript(transcribe, bg, {
           searchPdf: Boolean(usePdfKnowledge),
-          searchWeb: true,
+          searchWeb: needsLiveWebSearch,
+          skipQuestionLLM: true,
         });
 
         const hasContext = ragData.searchPerformed && ragData.context.combinedContext.trim().length > 0;
@@ -244,14 +248,15 @@ export async function POST(req: Request) {
             bg,
             transcribe,
             detectedQuestionTitle,
-            ragData.context.combinedContext
+            ragData.context.combinedContext,
+            profileMode
           );
         } else {
-          promptToSend = buildPrompt(bg, transcribe);
+          promptToSend = buildPrompt(bg, transcribe, profileMode);
         }
       } catch (ragError) {
         console.error("RAG processing failed, falling back to direct AI:", ragError);
-        promptToSend = buildPrompt(bg, transcribe);
+        promptToSend = buildPrompt(bg, transcribe, profileMode);
       }
     }
 

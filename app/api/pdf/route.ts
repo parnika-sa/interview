@@ -17,8 +17,8 @@ export async function GET(request: NextRequest) {
   }
 
   try {
-    const files = await pineconeService.listDocuments();
-    return NextResponse.json({ files });
+    const { files, chunks } = await pineconeService.listDocumentsWithChunks();
+    return NextResponse.json({ files, chunks });
   } catch (error) {
     console.error("PDF list error:", error);
     return NextResponse.json({ error: "Failed to list PDFs" }, { status: 500 });
@@ -77,7 +77,7 @@ export async function DELETE(request: NextRequest) {
     if (deleteAll) {
       const success = await pineconeService.deleteAllDocuments();
       if (success) {
-        return NextResponse.json({ message: "All PDFs deleted successfully", files: [] });
+        return NextResponse.json({ message: "All PDFs deleted successfully", files: [], chunks: [] });
       }
       return NextResponse.json({ error: "Failed to delete all PDFs" }, { status: 500 });
     }
@@ -89,12 +89,11 @@ export async function DELETE(request: NextRequest) {
     const success = await pineconeService.deleteDocument(filename);
 
     if (success) {
-      const remainingFiles = (await pineconeService.listDocuments()).filter(
-        (f) => f.filename !== filename
-      );
+      const data = await pineconeService.listDocumentsWithChunks();
       return NextResponse.json({
         message: "PDF deleted successfully",
-        files: remainingFiles,
+        files: data.files.filter((f) => f.filename !== filename),
+        chunks: data.chunks.filter((c) => c.filename !== filename),
       });
     } else {
       return NextResponse.json({ error: "Failed to delete PDF" }, { status: 500 });

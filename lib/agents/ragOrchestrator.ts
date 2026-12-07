@@ -55,53 +55,44 @@ class RAGOrchestrator {
   async processTranscript(
     transcript: string,
     background?: string,
-    options: { searchPdf?: boolean; searchWeb?: boolean } = {}
+    options: { searchPdf?: boolean; searchWeb?: boolean; skipQuestionLLM?: boolean } = {}
   ): Promise<RAGResponse> {
-    const { searchPdf = true, searchWeb = true } = options;
+    const { searchPdf = true, searchWeb = false, skipQuestionLLM = true } = options;
     try {
-      console.log('🔍 Extracting question from transcript...');
-      
-      // Step 1: Try to extract question from transcript
       let extractedQuestion: ExtractedQuestion | null = null;
-      try {
-        extractedQuestion = await extractQuestionFromTranscript(transcript);
-        if (extractedQuestion && extractedQuestion.confidence >= 0.4) {
-          console.log('✅ Question extracted:', extractedQuestion.question);
-        } else {
-          console.log('⚠️ Low confidence question extraction, using fallback');
-          extractedQuestion = null;
-        }
-      } catch (error) {
-        console.warn('⚠️ Question extraction failed (quota/API issue), trying local extraction:', (error as Error).message || 'Unknown error');
-        
-        // Try local question extraction as fallback
-        const localQuestion = extractQuestionLocally(transcript);
-        if (localQuestion && localQuestion.confidence >= 0.5) {
-          console.log('✅ Local question extraction successful:', localQuestion.question);
-          extractedQuestion = {
-            question: localQuestion.question,
-            context: localQuestion.context,
-            confidence: localQuestion.confidence
-          };
-        } else {
-          console.log('⚠️ Local question extraction also failed, will use search query generation');
-          extractedQuestion = null;
-        }
-      }
 
-      // Determine search query - use extracted question or fallback to transcript
-      let searchQuery = '';
-      if (extractedQuestion && extractedQuestion.question) {
-        searchQuery = extractedQuestion.question;
+      // Fast local extraction for crisp spoken turns (<300 chars) to avoid ~1s extra Gemini latency
+      if (skipQuestionLLM || transcript.trim().length < 300) {
+        const localQ = extractQuestionLocally(transcript);
+        extractedQuestion = {
+          question: localQ?.question || transcript.trim(),
+          context: localQ?.context || transcript.trim(),
+          confidence: localQ?.confidence || 0.8,
+        };
       } else {
-        // Fallback: generate search query from transcript
-        searchQuery = generateSearchQuery(transcript);
-        console.log('🔄 Using generated search query:', searchQuery);
+        try {
+          extractedQuestion = await extractQuestionFromTranscript(transcript);
+          if (!extractedQuestion || extractedQuestion.confidence < 0.4) {
+            extractedQuestion = null;
+          }
+        } catch {
+          const localQuestion = extractQuestionLocally(transcript);
+          if (localQuestion && localQuestion.confidence >= 0.5) {
+            extractedQuestion = {
+              question: localQuestion.question,
+              context: localQuestion.context,
+              confidence: localQuestion.confidence,
+            };
+          }
+        }
       }
 
-      // If we still don't have a meaningful query, skip RAG
-      if (!searchQuery || searchQuery.trim().length < 3) {
-        console.log('❌ No meaningful search query found');
+      const searchQuery =
+        extractedQuestion?.question?.trim() ||
+        generateSearchQuery(transcript) ||
+        transcript.trim();
+
+      if (!searchQuery || searchQuery.trim().length < 2) {
         return {
           extractedQuestion: null,
           context: {
@@ -114,47 +105,33 @@ class RAGOrchestrator {
         };
       }
 
-      // Step 2: Search PDF documents (only if searchPdf is enabled)
       const pdfSearchPromise = searchPdf
-        ? this.searchPDFs(searchQuery).catch(error => {
-            console.error('PDF search error:', error);
-            return [];
-          })
+        ? pineconeService
+            .searchSimilarContent(searchQuery, 4, { skipStatsCheck: true, minScore: 0.35 })
+            .catch(error => {
+              console.error('PDF search error:', error);
+              return [];
+            })
         : Promise.resolve([]);
-      
-      // Step 3: Search web (only if searchWeb is enabled)
+
       const webSearchPromise = searchWeb
         ? this.searchWeb(searchQuery, background).catch(error => {
             console.error('Web search error:', error);
             return { results: [] };
           })
         : Promise.resolve({ results: [] });
-      
-      console.log('🚀 Both search promises created, waiting for results...');
-      
-      // Wait for both searches to complete
-      console.log('⏳ Waiting for search results...');
+
       const [pdfResults, webSearchResponse] = await Promise.all([
         pdfSearchPromise,
         webSearchPromise
       ]);
 
-      console.log('🎯 Promise.all completed successfully');
-      console.log(`📄 Found ${pdfResults.length} PDF results`);
-      console.log(`🌐 Found ${webSearchResponse.results.length} web results`);
-      
-      if (webSearchResponse.results.length === 0) {
-        console.warn('⚠️ Web search returned 0 results - investigating...');
-        console.log('🔍 Web search response object:', webSearchResponse);
-      }
-      
-      // Step 4: Combine and rank results
       const context = this.combineContexts(pdfResults, webSearchResponse.results);
-      
+
       return {
         extractedQuestion,
         context,
-        searchPerformed: true
+        searchPerformed: pdfResults.length > 0 || webSearchResponse.results.length > 0
       };
       
     } catch (error) {

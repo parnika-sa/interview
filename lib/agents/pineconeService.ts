@@ -241,7 +241,12 @@ class PineconeService {
     }
   }
 
-  async searchSimilarContent(query: string, topK: number = 5): Promise<SearchResult[]> {
+  async searchSimilarContent(
+    query: string,
+    topK: number = 5,
+    options: { skipStatsCheck?: boolean; minScore?: number } = {}
+  ): Promise<SearchResult[]> {
+    const { skipStatsCheck = false, minScore = 0.35 } = options;
     try {
       console.log('🔍 Searching for similar content:', query);
       
@@ -252,15 +257,16 @@ class PineconeService {
 
       const index = this.pinecone.index(this.indexName);
 
-      // Fast exit if index has zero documents stored
-      try {
-        const stats = await index.describeIndexStats();
-        if (!stats.totalRecordCount || stats.totalRecordCount === 0) {
-          console.log('📄 Pinecone index is empty, skipping PDF search');
-          return [];
+      if (!skipStatsCheck) {
+        try {
+          const stats = await index.describeIndexStats();
+          if (!stats.totalRecordCount || stats.totalRecordCount === 0) {
+            console.log('📄 Pinecone index is empty, skipping PDF search');
+            return [];
+          }
+        } catch (statsErr) {
+          console.warn('Could not check index stats, proceeding with query');
         }
-      } catch (statsErr) {
-        console.warn('Could not check index stats, proceeding with query');
       }
 
       console.log('🧮 Generating query embedding...');
@@ -301,7 +307,7 @@ class PineconeService {
       }
 
       const results = (searchResponse.matches || [])
-        .filter(match => (match.score || 0) >= 0.30)
+        .filter(match => (match.score || 0) >= minScore)
         .map(match => ({
           content: match.metadata?.content as string || '',
           score: match.score || 0,
@@ -388,18 +394,21 @@ class PineconeService {
         throw new Error('Text too short for meaningful embedding');
       }
       
-      // Use Gemini's text embedding model
+      // Use Gemini's active embedding model directly (avoid 404 latency from retired text-embedding-004)
       let result;
       try {
-        const model = this.gemini.getGenerativeModel({ 
+        const model = this.gemini.getGenerativeModel({
+          model: 'gemini-embedding-001'
+        });
+        result = await model.embedContent({
+          content: { parts: [{ text: processedText }] },
+          outputDimensionality: 768,
+        } as any);
+      } catch (embErr) {
+        const model = this.gemini.getGenerativeModel({
           model: 'text-embedding-004'
         });
         result = await model.embedContent(processedText);
-      } catch (embErr) {
-        const model = this.gemini.getGenerativeModel({ 
-          model: 'gemini-embedding-001'
-        });
-        result = await model.embedContent({ content: { parts: [{ text: processedText }] }, outputDimensionality: 768 } as any);
       }
       
       if (!result.embedding || !result.embedding.values) {
@@ -594,18 +603,25 @@ class PineconeService {
     return ids;
   }
 
-  async listDocuments(): Promise<Array<{ filename: string; chunkCount: number; uploadDate?: string }>> {
+  async listDocumentsWithChunks(): Promise<{
+    files: Array<{ filename: string; chunkCount: number; uploadDate?: string }>;
+    chunks: Array<{ filename: string; page: number; chunkIndex: number; content: string }>;
+  }> {
     try {
-      if (!this.pinecone) return [];
+      if (!this.pinecone) return { files: [], chunks: [] };
       const index = this.pinecone.index(this.indexName);
       const fileMap = new Map<string, { filename: string; chunkCount: number; uploadDate?: string }>();
+      const chunks: Array<{ filename: string; page: number; chunkIndex: number; content: string }> = [];
 
-      const addRecordToMap = (id: string, meta?: Record<string, any>) => {
+      const addRecord = (id: string, meta?: Record<string, any>) => {
         const filename =
           (meta?.filename as string) ||
           id.replace(/-chunk-\d+$/, '') ||
           id;
         const uploadDate = meta?.uploadDate as string | undefined;
+        const content = (meta?.content as string) || '';
+        const page = typeof meta?.page === 'number' ? meta.page : 1;
+        const chunkIndex = typeof meta?.chunkIndex === 'number' ? meta.chunkIndex : 0;
 
         const existing = fileMap.get(filename);
         if (existing) {
@@ -615,6 +631,10 @@ class PineconeService {
           }
         } else {
           fileMap.set(filename, { filename, chunkCount: 1, uploadDate });
+        }
+
+        if (content && chunks.length < 120) {
+          chunks.push({ filename, page, chunkIndex, content });
         }
       };
 
@@ -626,11 +646,10 @@ class PineconeService {
           const fetched = await index.fetch(batchIds);
           const records = fetched.records || {};
           for (const [id, record] of Object.entries(records)) {
-            addRecordToMap(id, record.metadata as Record<string, any> | undefined);
+            addRecord(id, record.metadata as Record<string, any> | undefined);
           }
         }
       } else {
-        // Fallback when Pinecone listPaginated lags behind index stats
         const stats = await index.describeIndexStats();
         if (stats.totalRecordCount && stats.totalRecordCount > 0) {
           const queryRes = await index.query({
@@ -639,18 +658,31 @@ class PineconeService {
             includeMetadata: true,
           });
           for (const match of queryRes.matches || []) {
-            addRecordToMap(match.id, match.metadata as Record<string, any> | undefined);
+            addRecord(match.id, match.metadata as Record<string, any> | undefined);
           }
         }
       }
 
-      return Array.from(fileMap.values()).sort((a, b) =>
+      chunks.sort((a, b) =>
+        a.filename === b.filename
+          ? a.chunkIndex - b.chunkIndex
+          : a.filename.localeCompare(b.filename)
+      );
+
+      const files = Array.from(fileMap.values()).sort((a, b) =>
         (b.uploadDate || '').localeCompare(a.uploadDate || '')
       );
+
+      return { files, chunks };
     } catch (error) {
-      console.error('Error listing documents:', error);
-      return [];
+      console.error('Error listing documents with chunks:', error);
+      return { files: [], chunks: [] };
     }
+  }
+
+  async listDocuments(): Promise<Array<{ filename: string; chunkCount: number; uploadDate?: string }>> {
+    const { files } = await this.listDocumentsWithChunks();
+    return files;
   }
 
   async deleteDocument(filename: string): Promise<boolean> {

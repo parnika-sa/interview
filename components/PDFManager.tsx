@@ -1,32 +1,46 @@
 "use client";
 
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import { Trash2, RefreshCw, Upload, FileText } from "lucide-react";
 
-interface StoredPDF {
+export interface StoredPDF {
   filename: string;
   chunkCount: number;
   uploadDate?: string;
+}
+
+export interface PDFChunkItem {
+  filename: string;
+  page: number;
+  chunkIndex: number;
+  content: string;
 }
 
 interface PDFManagerProps {
   usePdfKnowledge: boolean;
   onTogglePdfKnowledge: (enabled: boolean) => void;
   onFilesCountChange?: (count: number) => void;
+  onChunksChange?: (chunks: PDFChunkItem[]) => void;
 }
 
 export function PDFManager({
   usePdfKnowledge,
   onTogglePdfKnowledge,
   onFilesCountChange,
+  onChunksChange,
 }: PDFManagerProps) {
   const [uploading, setUploading] = useState(false);
   const [loadingList, setLoadingList] = useState(true);
   const [deletingTarget, setDeletingTarget] = useState<string | null>(null);
   const [uploadStatus, setUploadStatus] = useState<string>("");
   const [uploadedFiles, setUploadedFiles] = useState<StoredPDF[]>([]);
+
+  const onFilesCountRef = useRef(onFilesCountChange);
+  onFilesCountRef.current = onFilesCountChange;
+  const onChunksRef = useRef(onChunksChange);
+  onChunksRef.current = onChunksChange;
 
   const getPinHeader = () => {
     const storedPin = typeof window !== "undefined" ? localStorage.getItem("app_pin_auth") || "" : "";
@@ -44,15 +58,17 @@ export function PDFManager({
       if (res.ok) {
         const data = await res.json();
         const files: StoredPDF[] = data.files || [];
+        const chunks: PDFChunkItem[] = data.chunks || [];
         setUploadedFiles(files);
-        onFilesCountChange?.(files.length);
+        onFilesCountRef.current?.(files.length);
+        onChunksRef.current?.(chunks);
       }
     } catch (error) {
       console.error("Error fetching PDFs:", error);
     } finally {
       setLoadingList(false);
     }
-  }, [onFilesCountChange]);
+  }, []);
 
   useEffect(() => {
     fetchStoredFiles();
@@ -113,8 +129,10 @@ export function PDFManager({
 
       if (response.ok) {
         const remaining: StoredPDF[] = result.files || uploadedFiles.filter((f) => f.filename !== filename);
+        const remainingChunks: PDFChunkItem[] = result.chunks || [];
         setUploadedFiles(remaining);
-        onFilesCountChange?.(remaining.length);
+        onFilesCountRef.current?.(remaining.length);
+        onChunksRef.current?.(remainingChunks);
         setUploadStatus(`🗑️ ${filename} permanently deleted!`);
         setTimeout(() => setUploadStatus(""), 3000);
       } else {
@@ -140,7 +158,8 @@ export function PDFManager({
 
       if (response.ok) {
         setUploadedFiles([]);
-        onFilesCountChange?.(0);
+        onFilesCountRef.current?.(0);
+        onChunksRef.current?.([]);
         setUploadStatus("🧹 All PDFs deleted! AI will no longer use any PDF.");
         setTimeout(() => setUploadStatus(""), 3500);
       } else {
@@ -158,10 +177,10 @@ export function PDFManager({
       {/* Header + Use PDF Toggle */}
       <div className="flex items-center justify-between gap-2 flex-wrap border-b border-slate-100 pb-2">
         <div>
-          <Label className="text-xs font-semibold text-slate-800">📚 PDF / Resume Knowledge</Label>
+          <Label className="text-xs font-semibold text-slate-800">📚 PDF / SOP Knowledge</Label>
           <p className="text-[11px] text-slate-500">
             {usePdfKnowledge
-              ? "Active — AI can reference uploaded PDFs"
+              ? "Active — AI references uploaded PDFs instantly"
               : "Paused — AI is ignoring all PDFs"}
           </p>
         </div>
@@ -231,7 +250,7 @@ export function PDFManager({
         </div>
       )}
 
-      {/* Stored Files List (Loaded live from Pinecone) */}
+      {/* Stored Files List */}
       <div className="space-y-1.5">
         <div className="text-[11px] font-medium text-slate-500">
           Stored in Database ({uploadedFiles.length}):
@@ -241,7 +260,7 @@ export function PDFManager({
           <div className="text-[11px] text-slate-400 py-2">Loading stored PDFs...</div>
         ) : uploadedFiles.length === 0 ? (
           <div className="text-[11px] text-slate-400 py-2 bg-slate-50 rounded-md px-2.5 border border-dashed border-slate-200">
-            No PDFs stored. AI will answer purely from engineering knowledge &amp; web.
+            No PDFs stored. AI will answer directly from profile &amp; general knowledge.
           </div>
         ) : (
           <div className="space-y-1.5 max-h-[150px] overflow-y-auto pr-1">

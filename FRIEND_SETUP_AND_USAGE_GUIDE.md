@@ -124,10 +124,13 @@ Launcher aane par **`Or Open Local Server (http://localhost:3000)`** button clic
 
 ### 1. Interview Se 5 Minute Pehle (Pre-Flight Check)
 1. **PIN Unlock:** Apna `APP_PIN` (default `1234`) daal kar unlock karein.
-2. **Resume Upload (Optional):**
-   - Left panel mein **`📄 PDFs`** tab kholein aur apna **Resume PDF** upload karein.
-   - Jab aapko PDF se answers nahi chahiye hon, toh **`Use PDFs` toggle OFF** kar dein ya **`Delete` / `Delete All`** button se PDF permanently delete kar dein.
-3. **Model Select Karein:**
+2. **Interview Mode Select Karein:**
+   - Top bar ke neeche apna interview type chunein: **`🛂 IELTS / Visa`** (IELTS Speaking & Immigration interviews), **`💻 Tech / Dev`** (Software/Coding), ya **`✏️ Custom`**.
+3. **Profile & PDF Upload (Optional):**
+   - Left panel mein **`📄 PDFs`** tab kholein:
+     - **Candidate Profile Box** mein apni basic details (Name, Country, University/Course, Sponsor) likh sakte hain — yeh **0ms** mein har answer mein use hoga!
+     - Apna **SOP / Resume / Profile PDF** upload karein. Jab PDF se answers nahi chahiye hon, toh **`Use PDFs` toggle OFF** kar dein ya **`Delete` / `Delete All`** button se PDF permanently delete kar dein.
+4. **Model Select Karein:**
    - Top bar mein **`⚡ Groq`** select karein sabse fast (~0.5s) reply ke liye.
    - **`Auto` toggle ON** rakhein taaki question sunte hi apne aap answer generate ho jaye.
 4. **Headphones Lagayein:** Echo rokne ke liye wired earphones pehan lein.
@@ -154,11 +157,9 @@ Launcher aane par **`Or Open Local Server (http://localhost:3000)`** button clic
 
 ### 3. Answer Padhne Ka Sahi Tarika (Natural Eye-Contact)
 - Desktop app ko drag karke **ekdum webcam ke neeche** rakh dein.
-- Right side mein har answer 4 easy sections mein aayega:
-  - **🎯 Quick Answer:** Pehle 5 second mein bolne ke liye crisp 1-2 line definition.
-  - **📌 Key Talking Points:** 3 main technical points apni aawaaz mein explain karne ke liye.
-  - **💻 Quick Example:** Short syntax/code.
-  - **💡 Senior Pro-Tip:** Practical insight jo interviewer ko impress karti hai.
+- Right side mein har answer eye-level par crisp spoken format mein aayega:
+  - **IELTS / Visa Mode:** 🗣️ Opening Line ➔ 📌 Key Points ➔ ✨ Band 8+ Wrap-up (zero coding jargon).
+  - **Tech Mode:** 🎯 Quick Answer ➔ 📌 Key Points ➔ 💻 Quick Example ➔ 💡 Senior Pro-Tip.
 - **Line-by-line robot ki tarah mat padhein** — bullet points par nazar daal kar natural conversational tone mein bolein!
 
 ---

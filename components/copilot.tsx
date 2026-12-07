@@ -5,12 +5,51 @@ import RecorderTranscriber, { RecorderStatus } from "@/components/recorder";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { FLAGS, HistoryData } from "@/lib/types";
+import { InterviewProfileMode } from "@/lib/utils";
 import { Switch } from "@/components/ui/switch";
-import { PDFManager } from "@/components/PDFManager";
+import { PDFManager, PDFChunkItem } from "@/components/PDFManager";
 import { PDFModal } from "@/components/PDFModal";
 import { transcriptionManager, ChatMessage } from "@/lib/transcriptionManager";
 import { ChatTranscription } from "@/components/ChatTranscription";
 import { RefreshCw, EyeOff, Copy, Bookmark, AlertTriangle, RotateCcw, Mic, MicOff, FileText } from "lucide-react";
+
+function selectRelevantPdfContext(question: string, chunks: PDFChunkItem[]): string {
+  if (!chunks || chunks.length === 0) return "";
+  const formattedAll = chunks
+    .map((c) => `[${c.filename} p.${c.page}] ${c.content}`)
+    .join("\n\n");
+
+  if (formattedAll.length <= 6000) {
+    return formattedAll;
+  }
+
+  const stopWords = new Set([
+    "what", "when", "where", "which", "who", "whom", "whose", "why", "how",
+    "is", "are", "was", "were", "the", "and", "for", "with", "that", "this",
+    "from", "your", "you", "about", "tell", "can", "will", "have", "has"
+  ]);
+  const qTokens = question
+    .toLowerCase()
+    .replace(/[^\w\s]/g, " ")
+    .split(/\s+/)
+    .filter((w) => w.length > 2 && !stopWords.has(w));
+
+  const scored = chunks.map((chunk) => {
+    const lower = chunk.content.toLowerCase();
+    let score = 0;
+    for (const token of qTokens) {
+      if (lower.includes(token)) score += 1;
+    }
+    return { chunk, score };
+  });
+
+  scored.sort((a, b) => b.score - a.score);
+  return scored
+    .slice(0, 4)
+    .map((s) => `[${s.chunk.filename} p.${s.chunk.page}] ${s.chunk.content}`)
+    .join("\n\n")
+    .slice(0, 4500);
+}
 
 interface CopilotProps {
   addInSavedData: (data: HistoryData) => void;
@@ -34,6 +73,8 @@ function useAICompletion() {
     prompt: string;
     modelProvider: "groq" | "claude";
     usePdfKnowledge: boolean;
+    profileMode: InterviewProfileMode;
+    pdfContext?: string;
   }) => {
     const cleanPrompt = payload.prompt.trim();
     if (!cleanPrompt) return;
@@ -177,7 +218,8 @@ function useAICompletion() {
 export function Copilot({ addInSavedData }: CopilotProps) {
   const [activeQuestionText, setActiveQuestionText] = useState<string>("");
   const [flag] = useState<FLAGS>(FLAGS.COPILOT);
-  const [bg] = useState<string>("");
+  const [bg, setBg] = useState<string>("");
+  const [profileMode, setProfileMode] = useState<InterviewProfileMode>("ielts");
   const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
   const [stealthMode, setStealthMode] = useState<boolean>(false);
   const [autoProcess, setAutoProcess] = useState<boolean>(true);
@@ -186,9 +228,36 @@ export function Copilot({ addInSavedData }: CopilotProps) {
   const [isCopied, setIsCopied] = useState(false);
   const [manualQuestion, setManualQuestion] = useState<string>("");
 
+  // Load saved profile mode and background context
+  useEffect(() => {
+    try {
+      const savedMode = localStorage.getItem("interview_profile_mode") as InterviewProfileMode | null;
+      if (savedMode === "ielts" || savedMode === "tech" || savedMode === "custom") {
+        setProfileMode(savedMode);
+      }
+      const savedBg = localStorage.getItem("interview_bg_context");
+      if (savedBg) setBg(savedBg);
+    } catch {}
+  }, []);
+
+  const handleProfileModeChange = (mode: InterviewProfileMode) => {
+    setProfileMode(mode);
+    try {
+      localStorage.setItem("interview_profile_mode", mode);
+    } catch {}
+  };
+
+  const handleBgChange = (value: string) => {
+    setBg(value);
+    try {
+      localStorage.setItem("interview_bg_context", value);
+    } catch {}
+  };
+
   // PDF RAG control states
   const [usePdfKnowledge, setUsePdfKnowledge] = useState<boolean>(true);
   const [pdfCount, setPdfCount] = useState<number>(0);
+  const [pdfChunks, setPdfChunks] = useState<PDFChunkItem[]>([]);
 
   // Live recorder status (visible in top bar even when setup tab is hidden)
   const [recorderStatus, setRecorderStatus] = useState<RecorderStatus>({
@@ -236,15 +305,19 @@ export function Copilot({ addInSavedData }: CopilotProps) {
       if (!clean) return;
       lastSubmittedAtRef.current = Date.now();
       lastProcessedTextRef.current = clean;
+      const pdfActive = usePdfKnowledge && pdfCount > 0;
+      const inlinePdfContext = pdfActive ? selectRelevantPdfContext(clean, pdfChunks) : "";
       submitPrompt({
         bg,
         flag,
         prompt: clean,
         modelProvider,
-        usePdfKnowledge: usePdfKnowledge && pdfCount > 0,
+        usePdfKnowledge: pdfActive,
+        profileMode,
+        pdfContext: inlinePdfContext,
       });
     },
-    [bg, flag, modelProvider, pdfCount, submitPrompt, usePdfKnowledge]
+    [bg, flag, modelProvider, pdfChunks, pdfCount, profileMode, submitPrompt, usePdfKnowledge]
   );
 
   // Handle incoming live transcription with clean turn isolation (prevents token bloat)
@@ -458,6 +531,46 @@ export function Copilot({ addInSavedData }: CopilotProps) {
             </div>
           </div>
 
+          {/* Interview Profile Mode Selector (IELTS / Tech / Custom) */}
+          <div className="bg-white border border-slate-200/90 rounded-xl p-1.5 shadow-sm flex items-center justify-between gap-1.5">
+            <span className="text-[11px] font-semibold text-slate-500 pl-1.5 shrink-0">Mode:</span>
+            <div className="flex items-center gap-1 flex-1">
+              <button
+                type="button"
+                onClick={() => handleProfileModeChange("ielts")}
+                className={`flex-1 py-1 px-2 rounded-lg text-[11px] font-medium transition-all ${
+                  profileMode === "ielts"
+                    ? "bg-blue-600 text-white shadow-sm font-semibold"
+                    : "bg-slate-100 text-slate-600 hover:bg-slate-200/70"
+                }`}
+              >
+                🛂 IELTS / Visa
+              </button>
+              <button
+                type="button"
+                onClick={() => handleProfileModeChange("tech")}
+                className={`flex-1 py-1 px-2 rounded-lg text-[11px] font-medium transition-all ${
+                  profileMode === "tech"
+                    ? "bg-slate-900 text-white shadow-sm font-semibold"
+                    : "bg-slate-100 text-slate-600 hover:bg-slate-200/70"
+                }`}
+              >
+                💻 Tech / Dev
+              </button>
+              <button
+                type="button"
+                onClick={() => handleProfileModeChange("custom")}
+                className={`flex-1 py-1 px-2 rounded-lg text-[11px] font-medium transition-all ${
+                  profileMode === "custom"
+                    ? "bg-purple-600 text-white shadow-sm font-semibold"
+                    : "bg-slate-100 text-slate-600 hover:bg-slate-200/70"
+                }`}
+              >
+                ✏️ Custom
+              </button>
+            </div>
+          </div>
+
           {/* Interviewer Question Card */}
           <div className="bg-white border-2 border-blue-500/30 rounded-xl p-3.5 shadow-sm">
             <div className="flex items-center justify-between mb-1.5">
@@ -498,7 +611,11 @@ export function Copilot({ addInSavedData }: CopilotProps) {
           <div className="bg-white border border-slate-200 rounded-xl p-1.5 shadow-sm flex items-center gap-1.5">
             <input
               type="text"
-              placeholder="Type question offline (e.g. What is closure?)..."
+              placeholder={
+                profileMode === "ielts"
+                  ? "Type question offline (e.g. Why did you choose this country?)..."
+                  : "Type question offline (e.g. What is closure?)..."
+              }
               value={manualQuestion}
               onChange={(e) => setManualQuestion(e.target.value)}
               onKeyDown={(e) => {
@@ -603,11 +720,39 @@ export function Copilot({ addInSavedData }: CopilotProps) {
                 </div>
               </div>
 
-              <div className={leftTab === "resume" ? "block" : "hidden"}>
+              <div className={leftTab === "resume" ? "block space-y-2.5" : "hidden"}>
+                <div className="border border-slate-200 rounded-lg p-2.5 bg-white space-y-1.5">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-semibold text-slate-800">
+                      👤 Candidate Profile / Role Context (0ms Instant)
+                    </span>
+                    {bg && (
+                      <button
+                        type="button"
+                        onClick={() => handleBgChange("")}
+                        className="text-[11px] text-red-500 hover:underline"
+                      >
+                        Clear
+                      </button>
+                    )}
+                  </div>
+                  <textarea
+                    rows={3}
+                    value={bg}
+                    onChange={(e) => handleBgChange(e.target.value)}
+                    placeholder={
+                      profileMode === "ielts"
+                        ? "e.g. Name: Maneet Singh, Applying for Canada Study Visa, Course: Diploma in Business at Seneca College, Sponsor: Father..."
+                        : "Optional role, key details, or background facts for AI to include..."
+                    }
+                    className="w-full text-xs p-2 rounded-md border border-slate-200 bg-slate-50 focus:bg-white focus:outline-none focus:border-blue-500 text-slate-800 placeholder-slate-400"
+                  />
+                </div>
                 <PDFManager
                   usePdfKnowledge={usePdfKnowledge}
                   onTogglePdfKnowledge={setUsePdfKnowledge}
                   onFilesCountChange={setPdfCount}
+                  onChunksChange={setPdfChunks}
                 />
               </div>
             </div>
