@@ -19,12 +19,26 @@ const electronPath = resolveElectronPath();
 const cleanEnv = { ...process.env };
 delete cleanEnv.ELECTRON_RUN_AS_NODE;
 
-const args = [path.join(__dirname, "main.js"), ...process.argv.slice(2)];
-const child = spawn(electronPath, args, {
-  env: cleanEnv,
-  stdio: "inherit",
-});
+const extraArgs = process.argv.slice(2);
+const attachConsole = extraArgs.includes("--smoke-test") || extraArgs.includes("--attach");
+const args = [path.join(__dirname, "main.js"), ...extraArgs];
 
-child.on("exit", (code) => {
-  process.exit(code ?? 0);
-});
+if (attachConsole) {
+  const child = spawn(electronPath, args, {
+    env: cleanEnv,
+    stdio: "inherit",
+  });
+  child.on("exit", (code) => {
+    process.exit(code ?? 0);
+  });
+} else {
+  // Detach silently so CMD window can exit immediately without staying on Taskbar
+  const child = spawn(electronPath, args, {
+    env: cleanEnv,
+    detached: true,
+    stdio: "ignore",
+    windowsHide: true,
+  });
+  child.unref();
+  process.exit(0);
+}

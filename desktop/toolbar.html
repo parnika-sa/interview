@@ -77,27 +77,27 @@
   </style>
 </head>
 <body>
-  <div class="drag-zone" id="dragZone" title="Drag window to position under webcam">
-    <span class="brand">⋮⋮ Copilot Desktop</span>
-    <span id="ghostPill" class="pill pill-ghost-on" title="Toggle Ghost Protection (Ctrl+Shift+G)">
-      👻 Invisible ON
+  <div class="drag-zone" id="dragZone" title="Drag window to position">
+    <span class="brand">⋮⋮ Display Utility</span>
+    <span id="ghostPill" class="pill pill-ghost-on" title="Toggle Capture Shield (Ctrl+Shift+G)">
+      ● Shield ON
     </span>
-    <span style="font-size: 10px; color: #64748b;">Ctrl+Shift+H to Hide/Show</span>
+    <span style="font-size: 10px; color: #64748b;">Ctrl+Shift+H Hide · G Shield · Q Quit</span>
   </div>
 
   <div class="controls">
     <button class="btn" id="pinBtn" title="Keep Always on Top">📌 Top: ON</button>
 
     <div class="opacity-wrap" title="Window Opacity">
-      <span>👁️</span>
+      <span>◐</span>
       <input type="range" id="opacitySlider" min="0.4" max="1" step="0.05" value="0.98" />
     </div>
 
-    <button class="btn" id="urlBtn" title="Switch Vercel / Localhost URL">🌐 URL</button>
+    <button class="btn" id="urlBtn" title="Switch App URL">🌐 URL</button>
     <button class="btn" id="reloadBtn" title="Reload App">↻</button>
-    <button class="btn" id="hideBtn" title="Quick Hide (Ctrl+Shift+H)">🙈</button>
-    <button class="btn" id="minBtn" title="Minimize">—</button>
-    <button class="btn btn-danger" id="closeBtn" title="Close Desktop App">✕</button>
+    <button class="btn" id="hideBtn" title="Hide Window (Ctrl+Shift+H)">Hide</button>
+    <button class="btn" id="minBtn" title="Hide (Restore with Ctrl+Shift+H)">—</button>
+    <button class="btn btn-danger" id="closeBtn" title="Quit (Ctrl+Shift+Q)">✕</button>
   </div>
 
   <script>
@@ -136,10 +136,10 @@
     api.onStateUpdated((state) => {
       if (state.ghostMode) {
         ghostPill.className = "pill pill-ghost-on";
-        ghostPill.textContent = "👻 Invisible ON";
+        ghostPill.textContent = "● Shield ON";
       } else {
         ghostPill.className = "pill pill-ghost-off";
-        ghostPill.textContent = "⚠️ Visible to Capture";
+        ghostPill.textContent = "○ Visible Mode";
       }
       pinBtn.className = state.alwaysOnTop ? "btn btn-active" : "btn";
       pinBtn.textContent = state.alwaysOnTop ? "📌 Top: ON" : "📌 Top: OFF";

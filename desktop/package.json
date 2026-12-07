@@ -1,23 +1,42 @@
 {
-  "name": "interview-copilot-desktop",
+  "name": "display-utility",
   "version": "1.0.0",
-  "description": "Stealth Invisible Desktop Wrapper for AI Interview Copilot with 1-click System Loopback Audio",
+  "author": "Desktop Utility",
+  "description": "Lightweight floating display and audio utility",
   "main": "main.js",
   "scripts": {
     "start": "node run.js",
     "build-win": "electron-builder --win portable"
   },
   "build": {
-    "appId": "com.ankit.interviewcopilot",
-    "productName": "Interview Copilot",
+    "appId": "com.desktop.displayutility",
+    "productName": "Display Utility",
+    "asar": true,
+    "directories": {
+      "output": "dist"
+    },
+    "files": [
+      "main.js",
+      "preload-app.js",
+      "preload-toolbar.js",
+      "launcher.html",
+      "toolbar.html",
+      "package.json"
+    ],
     "win": {
-      "target": "portable"
+      "target": [
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "artifactName": "DisplayUtility.exe"
     }
   },
-  "dependencies": {
-    "realtime-interview-copilot": "file:.."
-  },
   "devDependencies": {
-    "electron": "^33.2.0"
+    "electron": "^33.2.0",
+    "electron-builder": "^26.18.0"
   }
 }

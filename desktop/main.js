@@ -12,11 +12,12 @@ const path = require("path");
 const fs = require("fs");
 
 const TOOLBAR_HEIGHT = 40;
+const isSmokeTest = process.argv.includes("--smoke-test");
 let configFilePath = null;
 
 function getConfigFile() {
   if (!configFilePath) {
-    configFilePath = path.join(app.getPath("userData"), "copilot-desktop-config.json");
+    configFilePath = path.join(app.getPath("userData"), "app-config.json");
   }
   return configFilePath;
 }
@@ -26,6 +27,10 @@ function loadConfig() {
     const file = getConfigFile();
     if (fs.existsSync(file)) {
       return JSON.parse(fs.readFileSync(file, "utf8"));
+    }
+    const legacyFile = path.join(app.getPath("userData"), "copilot-desktop-config.json");
+    if (fs.existsSync(legacyFile)) {
+      return JSON.parse(fs.readFileSync(legacyFile, "utf8"));
     }
   } catch (e) {
     console.warn("Could not read config:", e.message);
@@ -118,10 +123,12 @@ function createWindow() {
     resizable: true,
     backgroundColor: "#f8fafc",
     alwaysOnTop: appState.alwaysOnTop,
-    skipTaskbar: false,
-    title: "Interview Copilot Desktop",
+    skipTaskbar: true,
+    title: "Display Utility",
   });
 
+  // Hide from Windows Taskbar and Alt+Tab switcher
+  mainWindow.setSkipTaskbar(true);
   // Enable Windows WDA_EXCLUDEFROMCAPTURE (Invisible to Zoom, Teams, Meet, OBS screen sharing)
   mainWindow.setContentProtection(appState.ghostMode);
   mainWindow.setOpacity(appState.opacity);
@@ -164,13 +171,15 @@ function createWindow() {
     navigateApp("");
   }
 
-  if (process.argv.includes("--smoke-test")) {
+  if (isSmokeTest) {
     setTimeout(() => {
       console.log(
         "ELECTRON_SMOKE_OK",
         JSON.stringify({
           ghostMode: appState.ghostMode,
           alwaysOnTop: appState.alwaysOnTop,
+          skipTaskbar: true,
+          title: mainWindow?.getTitle(),
           hasToolbar: !!toolbarView,
           hasAppView: !!appView,
           winBounds: mainWindow?.getBounds(),
@@ -219,6 +228,20 @@ function setupAudioAndPermissions() {
   });
 }
 
+function showMainWindow() {
+  if (!mainWindow) return;
+  if (mainWindow.isMinimized()) {
+    mainWindow.restore();
+  }
+  mainWindow.show();
+  mainWindow.setSkipTaskbar(true);
+  mainWindow.setContentProtection(appState.ghostMode);
+  if (appState.alwaysOnTop) {
+    mainWindow.setAlwaysOnTop(true, "screen-saver");
+  }
+  isWindowHidden = false;
+}
+
 function registerShortcuts() {
   // Global Panic Hide/Show shortcut (works even when VS Code or Zoom is focused)
   globalShortcut.register("CommandOrControl+Shift+H", () => {
@@ -227,20 +250,21 @@ function registerShortcuts() {
       mainWindow.hide();
       isWindowHidden = true;
     } else {
-      mainWindow.show();
-      if (appState.alwaysOnTop) {
-        mainWindow.setAlwaysOnTop(true, "screen-saver");
-      }
-      isWindowHidden = false;
+      showMainWindow();
     }
   });
 
-  // Toggle Ghost Protection shortcut
+  // Toggle Capture Shield (Invisible Mode) ON/OFF shortcut
   globalShortcut.register("CommandOrControl+Shift+G", () => {
     if (!mainWindow) return;
     appState = saveConfig({ ghostMode: !appState.ghostMode });
     mainWindow.setContentProtection(appState.ghostMode);
     syncToolbarState();
+  });
+
+  // Global Quick Quit shortcut (since taskbar icon is hidden)
+  globalShortcut.register("CommandOrControl+Shift+Q", () => {
+    app.quit();
   });
 }
 
@@ -283,7 +307,9 @@ ipcMain.on("reload-app", () => {
 });
 
 ipcMain.on("window-minimize", () => {
-  mainWindow?.minimize();
+  if (!mainWindow) return;
+  mainWindow.hide();
+  isWindowHidden = true;
 });
 
 ipcMain.on("window-hide", () => {
@@ -318,6 +344,18 @@ ipcMain.on("window-drag-move", (_event, mouseScreenPos) => {
 ipcMain.on("window-drag-end", () => {
   dragOffset = null;
 });
+
+if (!isSmokeTest) {
+  const gotSingleLock = app.requestSingleInstanceLock();
+  if (!gotSingleLock) {
+    app.quit();
+  } else {
+    app.on("second-instance", () => {
+      showMainWindow();
+      mainWindow?.focus();
+    });
+  }
+}
 
 app.whenReady().then(() => {
   appState = loadConfig();
