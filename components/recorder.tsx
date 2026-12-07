@@ -186,14 +186,22 @@ export default function RecorderTranscriber({
       smart_format: true,
       punctuate: true,
       diarize: false,
-      utterance_end_ms: 800,
+      utterance_end_ms: 1000, // Deepgram requires >= 1000ms when vad_events/interim_results are enabled
       vad_events: true,
       endpointing: 250,
     });
 
     connectionRef.current = connection;
 
+    const connectTimeout = setTimeout(() => {
+      if (!isListeningRef.current) {
+        stopRecording();
+        setErrorMsg("Deepgram connection timed out. Check internet or Deepgram API key and try again.");
+      }
+    }, 10000);
+
     connection.on(LiveTranscriptionEvents.Open, () => {
+      clearTimeout(connectTimeout);
       isListeningRef.current = true;
       setIsListening(true);
       setIsConnected(true);
@@ -242,14 +250,19 @@ export default function RecorderTranscriber({
       }
     });
 
-    connection.on(LiveTranscriptionEvents.Error, (err) => {
+    connection.on(LiveTranscriptionEvents.Error, (err: any) => {
+      clearTimeout(connectTimeout);
       console.error("Deepgram error:", err);
-      setErrorMsg("Live transcription error. Check Deepgram key/credits or reconnect.");
+      const detail = err?.message ? ` (${err.message})` : "";
+      stopRecording();
+      setErrorMsg(`Live transcription error${detail}. Check Deepgram key/credits or reconnect.`);
     });
 
     connection.on(LiveTranscriptionEvents.Close, () => {
+      clearTimeout(connectTimeout);
       isListeningRef.current = false;
       setIsListening(false);
+      setIsConnecting(false);
     });
 
     // Pick supported audio mime type for Chrome / Edge
