@@ -1,6 +1,19 @@
-const { spawn } = require("child_process");
-const electronPath = require("electron");
+const { spawn, execFileSync } = require("child_process");
 const path = require("path");
+
+function resolveElectronPath() {
+  try {
+    return require("electron");
+  } catch (err) {
+    const installerPath = path.join(__dirname, "node_modules", "electron", "install.js");
+    console.log("⬇️ Electron binary missing (blocked by npm install-scripts). Downloading automatically...");
+    execFileSync(process.execPath, [installerPath], { stdio: "inherit" });
+    delete require.cache[require.resolve("electron")];
+    return require("electron");
+  }
+}
+
+const electronPath = resolveElectronPath();
 
 // Ensure parent IDE/terminal ELECTRON_RUN_AS_NODE does not disable Electron APIs
 const cleanEnv = { ...process.env };

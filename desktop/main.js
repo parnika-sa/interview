@@ -92,9 +92,11 @@ function navigateApp(url) {
     appState = saveConfig({ targetUrl: normalized });
     appView.webContents.loadURL(normalized).catch((err) => {
       console.error("Failed to load URL:", normalized, err.message);
-      appView.webContents.loadFile(path.join(__dirname, "launcher.html"), {
-        query: { error: `Could not reach ${normalized}: ${err.message}` },
-      });
+      if (appView && !appView.webContents.isDestroyed()) {
+        appView.webContents.loadFile(path.join(__dirname, "launcher.html"), {
+          query: { error: `Could not reach ${normalized}: ${err.message}` },
+        });
+      }
     });
   }
   syncToolbarState();
