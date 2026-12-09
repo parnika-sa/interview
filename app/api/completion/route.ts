@@ -1,4 +1,4 @@
-import groq, { GROQ_MODEL } from "@/lib/groq";
+import { createSmartGroqStream, getConfiguredGroqKeys } from "@/lib/groq";
 import { streamClaude } from "@/lib/claude";
 import genAI from "@/lib/gemini";
 import { FLAGS } from "@/lib/types";
@@ -71,17 +71,18 @@ async function* filterThinkStream(source: AsyncIterable<string>): AsyncGenerator
   }
 }
 
-let claudeAuthFailed = false;
+let claudeAuthFailedUntil = 0;
 
 async function getLLMStream(
   prompt: string,
-  provider: string = "groq"
+  provider: string = "groq",
+  maxTokens: number = 450
 ): Promise<{ stream: AsyncIterable<string>; modelUsed: string }> {
-  // Tier 1: Try Anthropic Claude if requested, configured, and not known-invalid auth
-  if (provider === "claude" && process.env.ANTHROPIC_API_KEY && !claudeAuthFailed) {
+  // Tier 1: Try Anthropic Claude if requested, configured, and not recently 401-failed
+  if (provider === "claude" && process.env.ANTHROPIC_API_KEY && Date.now() > claudeAuthFailedUntil) {
     try {
-      console.log("🤖 Streaming using Anthropic Claude...");
-      const claudeStream = await streamClaude(prompt);
+      console.log("🤖 Streaming using Anthropic Claude (Haiku fast)...");
+      const claudeStream = await streamClaude(prompt, undefined, maxTokens);
       const stream = (async function* () {
         for await (const chunk of claudeStream) {
           if (chunk.type === "content_block_delta" && (chunk.delta as any)?.text) {
@@ -89,43 +90,30 @@ async function getLLMStream(
           }
         }
       })();
-      return { stream, modelUsed: "Claude" };
+      return { stream, modelUsed: "Claude Haiku" };
     } catch (claudeErr) {
       const msg = (claudeErr as Error)?.message || "";
-      if (msg.includes("401") || msg.includes("authentication_error")) {
-        claudeAuthFailed = true;
+      if (msg.includes("401") || msg.includes("403") || msg.includes("authentication_error")) {
+        claudeAuthFailedUntil = Date.now() + 300_000;
       }
       console.warn("⚠️ Claude failed, falling back to Groq:", msg);
     }
   }
 
-  // Tier 2: Try Groq (Primary fast model, then backup Groq model)
-  const groqModels = Array.from(new Set([GROQ_MODEL, "openai/gpt-oss-120b", "openai/gpt-oss-20b"]));
-  if (process.env.GROQ_API_KEY) {
-    for (const modelId of groqModels) {
-      try {
-        console.log("⚡ Streaming using Groq:", modelId);
-        const groqStream = await groq.chat.completions.create({
-          messages: [{ role: "user", content: prompt }],
-          model: modelId,
-          temperature: 0.6,
-          max_tokens: 750,
-          stream: true,
-        });
-
-        const stream = (async function* () {
-          for await (const chunk of groqStream) {
-            const content = chunk.choices[0]?.delta?.content;
-            if (content) yield content;
-          }
-        })();
-        return {
-          stream: filterThinkStream(stream),
-          modelUsed: provider === "claude" ? "Groq (Fallback)" : "Groq",
-        };
-      } catch (groqErr) {
-        console.warn(`⚠️ Groq model ${modelId} failed:`, (groqErr as Error)?.message);
-      }
+  // Tier 2: Smart Multi-Key + Multi-Model Groq Pool (K1/K2/K3 round-robin + low-latency reasoning)
+  if (getConfiguredGroqKeys().length > 0) {
+    try {
+      const result = await createSmartGroqStream(prompt, {
+        maxTokens,
+        temperature: 0.6,
+      });
+      console.log("⚡ Streaming using Groq:", result.modelLabel);
+      return {
+        stream: filterThinkStream(result.stream),
+        modelUsed: provider === "claude" ? `${result.modelLabel} [Fallback]` : result.modelLabel,
+      };
+    } catch (groqErr) {
+      console.warn("⚠️ Smart Groq pool exhausted, falling back to Gemini:", (groqErr as Error)?.message);
     }
   }
 
@@ -261,7 +249,7 @@ export async function POST(req: Request) {
     }
 
     try {
-      const { stream: streamGenerator, modelUsed } = await getLLMStream(promptToSend, modelProvider);
+      const { stream: streamGenerator, modelUsed } = await getLLMStream(promptToSend, modelProvider, 450);
       const encoder = new TextEncoder();
 
       const responseStream = new ReadableStream({
@@ -325,7 +313,7 @@ export async function POST(req: Request) {
   } else if (flag === FLAGS.SUMMERIZER) {
     const prompt = buildSummerizerPrompt(transcribe);
     try {
-      const { stream: streamGenerator, modelUsed } = await getLLMStream(prompt, modelProvider);
+      const { stream: streamGenerator, modelUsed } = await getLLMStream(prompt, modelProvider, 1200);
       const encoder = new TextEncoder();
 
       const responseStream = new ReadableStream({
