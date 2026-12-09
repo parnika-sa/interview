@@ -23,31 +23,36 @@ function getConfigFile() {
 }
 
 function loadConfig() {
+  let stored = {};
   try {
     const file = getConfigFile();
     if (fs.existsSync(file)) {
-      return JSON.parse(fs.readFileSync(file, "utf8"));
-    }
-    const legacyFile = path.join(app.getPath("userData"), "copilot-desktop-config.json");
-    if (fs.existsSync(legacyFile)) {
-      return JSON.parse(fs.readFileSync(legacyFile, "utf8"));
+      stored = JSON.parse(fs.readFileSync(file, "utf8")) || {};
+    } else {
+      const legacyFile = path.join(app.getPath("userData"), "copilot-desktop-config.json");
+      if (fs.existsSync(legacyFile)) {
+        stored = JSON.parse(fs.readFileSync(legacyFile, "utf8")) || {};
+      }
     }
   } catch (e) {
     console.warn("Could not read config:", e.message);
   }
   return {
     targetUrl: "",
-    ghostMode: true,
     alwaysOnTop: true,
     opacity: 0.98,
+    ...stored,
+    // Always enforce Capture Shield ON at every launch
+    ghostMode: true,
   };
 }
 
 function saveConfig(partial) {
-  const current = loadConfig();
-  const next = { ...current, ...partial };
+  const base = appState && typeof appState === "object" ? appState : loadConfig();
+  const next = { ...base, ...partial };
+  const toPersist = { ...next, ghostMode: true };
   try {
-    fs.writeFileSync(getConfigFile(), JSON.stringify(next, null, 2), "utf8");
+    fs.writeFileSync(getConfigFile(), JSON.stringify(toPersist, null, 2), "utf8");
   } catch (e) {
     console.warn("Could not save config:", e.message);
   }
@@ -358,7 +363,7 @@ if (!isSmokeTest) {
 }
 
 app.whenReady().then(() => {
-  appState = loadConfig();
+  appState = { ...loadConfig(), ghostMode: true };
   setupAudioAndPermissions();
   createWindow();
   registerShortcuts();

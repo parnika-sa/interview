@@ -6,7 +6,7 @@
   "main": "main.js",
   "scripts": {
     "start": "node run.js",
-    "build-win": "electron-builder --win portable"
+    "build-win": "electron-builder --win nsis"
   },
   "build": {
     "appId": "com.desktop.displayutility",
@@ -26,13 +26,22 @@
     "win": {
       "target": [
         {
-          "target": "portable",
+          "target": "nsis",
           "arch": [
             "x64"
           ]
         }
       ],
-      "artifactName": "DisplayUtility.exe"
+      "artifactName": "DisplayUtility-Setup.exe"
+    },
+    "nsis": {
+      "oneClick": true,
+      "perMachine": false,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Display Utility",
+      "runAfterFinish": true,
+      "uninstallDisplayName": "Display Utility"
     }
   },
   "devDependencies": {
