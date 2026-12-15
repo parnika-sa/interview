@@ -171,6 +171,7 @@ export async function POST(req: Request) {
     usePdfKnowledge = true,
     profileMode = "ielts",
     pdfContext = "",
+    pdfCheckedLocally = false,
   } = body as {
     bg?: string;
     flag: FLAGS;
@@ -179,6 +180,7 @@ export async function POST(req: Request) {
     usePdfKnowledge?: boolean;
     profileMode?: InterviewProfileMode;
     pdfContext?: string;
+    pdfCheckedLocally?: boolean;
   };
 
   if (!transcribe || typeof transcribe !== "string" || !transcribe.trim()) {
@@ -191,7 +193,9 @@ export async function POST(req: Request) {
   if (flag === FLAGS.COPILOT) {
     const needsLiveWebSearch = /\b(2025|2026|latest release|current price|today'?s|breaking news)\b/i.test(transcribe);
     const hasInlinePdfContext = Boolean(usePdfKnowledge) && typeof pdfContext === "string" && pdfContext.trim().length > 0;
-    const shouldRunRemoteRAG = (!hasInlinePdfContext && Boolean(usePdfKnowledge)) || needsLiveWebSearch;
+    const shouldRunRemoteRAG =
+      needsLiveWebSearch ||
+      (Boolean(usePdfKnowledge) && !hasInlinePdfContext && !Boolean(pdfCheckedLocally));
 
     console.log(
       "🧠 Routing:",

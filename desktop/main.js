@@ -213,6 +213,7 @@ function setupAudioAndPermissions() {
       "clipboard-read",
       "clipboard-sanitized-write",
       "notifications",
+      "speaker-selection",
     ];
     callback(allowed.includes(permission));
   });
@@ -307,7 +308,7 @@ ipcMain.on("launch-url", (_event, url) => {
 
 ipcMain.on("reload-app", () => {
   if (appView && !appView.webContents.isDestroyed()) {
-    appView.webContents.reload();
+    appView.webContents.reloadIgnoringCache();
   }
 });
 
@@ -362,9 +363,13 @@ if (!isSmokeTest) {
   }
 }
 
-app.whenReady().then(() => {
+app.whenReady().then(async () => {
   appState = { ...loadConfig(), ghostMode: true };
   setupAudioAndPermissions();
+  // Clear HTTP cache on startup so new Vercel deployments load immediately without affecting localStorage
+  try {
+    await session.defaultSession.clearCache();
+  } catch {}
   createWindow();
   registerShortcuts();
 

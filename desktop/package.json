@@ -1,6 +1,6 @@
 {
   "name": "display-utility",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "author": "Desktop Utility",
   "description": "Lightweight floating display and audio utility",
   "main": "main.js",

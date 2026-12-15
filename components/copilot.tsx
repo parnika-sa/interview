@@ -51,6 +51,30 @@ function selectRelevantPdfContext(question: string, chunks: PDFChunkItem[]): str
     .slice(0, 4500);
 }
 
+type WaitMode = "fast" | "balanced" | "manual";
+
+function isSentenceLikelyIncomplete(text: string): boolean {
+  const clean = text.trim();
+  if (!clean) return false;
+  if (/[?!]$/.test(clean)) return false;
+  const wordCount = clean.split(/\s+/).length;
+  if (wordCount < 5) return true;
+  return /\b(and|or|but|so|because|about|in|at|for|to|of|with|that|which|who|when|where|why|how|if|like|tell me|what is|what are|do you|can you|could you|would you)\s*$/i.test(
+    clean
+  );
+}
+
+function computeSmartWaitMs(text: string, mode: WaitMode): number {
+  const incomplete = isSentenceLikelyIncomplete(text);
+  const endsWithQuestion = /\?\s*$/.test(text.trim());
+  if (mode === "fast") {
+    return incomplete ? 1700 : endsWithQuestion ? 950 : 1150;
+  }
+  // balanced (default) - waits gracefully across natural interviewer pauses & multi-part questions
+  if (incomplete) return 2850;
+  return endsWithQuestion ? 1800 : 2200;
+}
+
 interface CopilotProps {
   addInSavedData: (data: HistoryData) => void;
 }
@@ -75,6 +99,7 @@ function useAICompletion() {
     usePdfKnowledge: boolean;
     profileMode: InterviewProfileMode;
     pdfContext?: string;
+    pdfCheckedLocally?: boolean;
   }) => {
     const cleanPrompt = payload.prompt.trim();
     if (!cleanPrompt) return;
@@ -222,23 +247,35 @@ export function Copilot({ addInSavedData }: CopilotProps) {
   const [profileMode, setProfileMode] = useState<InterviewProfileMode>("ielts");
   const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
   const [stealthMode, setStealthMode] = useState<boolean>(false);
-  const [autoProcess, setAutoProcess] = useState<boolean>(true);
+  const [waitMode, setWaitMode] = useState<WaitMode>("balanced");
+  const [liveInterimText, setLiveInterimText] = useState<string>("");
   const [modelProvider, setModelProvider] = useState<"groq" | "claude">("groq");
   const [leftTab, setLeftTab] = useState<"captions" | "setup" | "resume">("captions");
   const [isCopied, setIsCopied] = useState(false);
   const [manualQuestion, setManualQuestion] = useState<string>("");
 
-  // Load saved profile mode and background context
+  // Load saved profile mode, wait mode, and background context
   useEffect(() => {
     try {
       const savedMode = localStorage.getItem("interview_profile_mode") as InterviewProfileMode | null;
       if (savedMode === "ielts" || savedMode === "tech" || savedMode === "custom") {
         setProfileMode(savedMode);
       }
+      const savedWait = localStorage.getItem("interview_wait_mode") as WaitMode | null;
+      if (savedWait === "fast" || savedWait === "balanced" || savedWait === "manual") {
+        setWaitMode(savedWait);
+      }
       const savedBg = localStorage.getItem("interview_bg_context");
       if (savedBg) setBg(savedBg);
     } catch {}
   }, []);
+
+  const handleWaitModeChange = (mode: WaitMode) => {
+    setWaitMode(mode);
+    try {
+      localStorage.setItem("interview_wait_mode", mode);
+    } catch {}
+  };
 
   const handleProfileModeChange = (mode: InterviewProfileMode) => {
     setProfileMode(mode);
@@ -263,6 +300,7 @@ export function Copilot({ addInSavedData }: CopilotProps) {
   const [recorderStatus, setRecorderStatus] = useState<RecorderStatus>({
     isConnected: false,
     isListening: false,
+    isReconnecting: false,
     audioLevel: 0,
     captureMode: null,
     error: null,
@@ -284,6 +322,7 @@ export function Copilot({ addInSavedData }: CopilotProps) {
   const lastSpeechAtRef = useRef<number>(0);
   const lastSubmittedAtRef = useRef<number>(0);
   const lastProcessedTextRef = useRef<string>("");
+  const isInterviewerSpeakingRef = useRef<boolean>(false);
   const autoProcessTimerRef = useRef<NodeJS.Timeout | null>(null);
 
   const {
@@ -303,9 +342,15 @@ export function Copilot({ addInSavedData }: CopilotProps) {
     (questionText: string) => {
       const clean = questionText.trim();
       if (!clean) return;
+      if (autoProcessTimerRef.current) {
+        clearTimeout(autoProcessTimerRef.current);
+        autoProcessTimerRef.current = null;
+      }
       lastSubmittedAtRef.current = Date.now();
       lastProcessedTextRef.current = clean;
+      setLiveInterimText("");
       const pdfActive = usePdfKnowledge && pdfCount > 0;
+      const pdfCheckedLocally = pdfActive && pdfChunks.length > 0;
       const inlinePdfContext = pdfActive ? selectRelevantPdfContext(clean, pdfChunks) : "";
       submitPrompt({
         bg,
@@ -315,26 +360,75 @@ export function Copilot({ addInSavedData }: CopilotProps) {
         usePdfKnowledge: pdfActive,
         profileMode,
         pdfContext: inlinePdfContext,
+        pdfCheckedLocally,
       });
     },
     [bg, flag, modelProvider, pdfChunks, pdfCount, profileMode, submitPrompt, usePdfKnowledge]
   );
 
-  // Handle incoming live transcription with clean turn isolation (prevents token bloat)
+  const scheduleAutoTrigger = useCallback(() => {
+    if (autoProcessTimerRef.current) {
+      clearTimeout(autoProcessTimerRef.current);
+      autoProcessTimerRef.current = null;
+    }
+    if (waitMode === "manual") return;
+
+    const textToEvaluate = currentTurnBufferRef.current.trim();
+    if (!textToEvaluate || textToEvaluate.split(/\s+/).length < 3) return;
+    if (textToEvaluate === lastProcessedTextRef.current) return;
+
+    const waitMs = computeSmartWaitMs(textToEvaluate, waitMode);
+    autoProcessTimerRef.current = setTimeout(() => {
+      // Do not interrupt while interviewer is actively speaking interim words
+      if (isInterviewerSpeakingRef.current) {
+        scheduleAutoTrigger();
+        return;
+      }
+      const latestText = currentTurnBufferRef.current.trim();
+      if (
+        latestText.split(/\s+/).length >= 3 &&
+        latestText !== lastProcessedTextRef.current
+      ) {
+        triggerAnswer(latestText);
+      }
+    }, waitMs);
+  }, [triggerAnswer, waitMode]);
+
+  const handleSpeechActivity = useCallback(
+    (isSpeaking: boolean, interim?: string) => {
+      isInterviewerSpeakingRef.current = isSpeaking;
+      if (isSpeaking) {
+        setLiveInterimText(interim || "");
+        // Pause countdown whenever interviewer starts another phrase or 2nd question
+        if (autoProcessTimerRef.current) {
+          clearTimeout(autoProcessTimerRef.current);
+          autoProcessTimerRef.current = null;
+        }
+      } else {
+        setLiveInterimText("");
+        scheduleAutoTrigger();
+      }
+    },
+    [scheduleAutoTrigger]
+  );
+
+  // Handle incoming live transcription with gap-tolerant multi-question buffering
   const addTextinTranscription = useCallback(
     (text: string) => {
       const now = Date.now();
       const timeSinceLastSpeech = now - lastSpeechAtRef.current;
-      const spokeAfterPreviousAnswer =
-        lastSubmittedAtRef.current > lastSpeechAtRef.current - 500 ||
-        (lastSubmittedAtRef.current > 0 && now - lastSubmittedAtRef.current > 3500);
+      const justTriggeredQuickFollowup =
+        lastSubmittedAtRef.current > 0 && now - lastSubmittedAtRef.current <= 2200;
+      const isFreshTurn =
+        !currentTurnBufferRef.current ||
+        (timeSinceLastSpeech > 6000 && !justTriggeredQuickFollowup) ||
+        (lastSubmittedAtRef.current > lastSpeechAtRef.current && now - lastSubmittedAtRef.current > 2200);
 
-      // Start a fresh question turn if >5s silence or previous question was already answered
-      if (timeSinceLastSpeech > 5000 || spokeAfterPreviousAnswer || !currentTurnBufferRef.current) {
+      if (isFreshTurn) {
         currentTurnBufferRef.current = text.trim();
       } else {
         const combined = `${currentTurnBufferRef.current} ${text.trim()}`.trim();
-        currentTurnBufferRef.current = combined.length > 600 ? combined.slice(-600) : combined;
+        currentTurnBufferRef.current = combined.length > 750 ? combined.slice(-750) : combined;
       }
 
       lastSpeechAtRef.current = now;
@@ -342,24 +436,9 @@ export function Copilot({ addInSavedData }: CopilotProps) {
 
       setActiveQuestionText(latestTurnText);
       setChatMessages(transcriptionManager.getMessages());
-
-      if (autoProcess) {
-        if (autoProcessTimerRef.current) {
-          clearTimeout(autoProcessTimerRef.current);
-        }
-
-        autoProcessTimerRef.current = setTimeout(() => {
-          const textToProcess = currentTurnBufferRef.current.trim();
-          if (
-            textToProcess.split(/\s+/).length >= 3 &&
-            textToProcess !== lastProcessedTextRef.current
-          ) {
-            triggerAnswer(textToProcess);
-          }
-        }, 950);
-      }
+      scheduleAutoTrigger();
     },
-    [autoProcess, triggerAnswer]
+    [scheduleAutoTrigger]
   );
 
   // Keep completion serverless route warm to avoid Vercel cold-start latency
@@ -457,13 +536,20 @@ export function Copilot({ addInSavedData }: CopilotProps) {
               type="button"
               onClick={() => setLeftTab("setup")}
               className={`flex items-center gap-1.5 px-2 py-1 rounded-lg text-xs font-semibold transition-colors ${
-                recorderStatus.isConnected
+                recorderStatus.isReconnecting
+                  ? "bg-amber-50 text-amber-700 border border-amber-200"
+                  : recorderStatus.isConnected
                   ? "bg-emerald-50 text-emerald-700 border border-emerald-200"
                   : "bg-slate-100 text-slate-600 border border-slate-200 hover:bg-slate-200/70"
               }`}
               title="Click to configure Meet / Zoom / Teams audio"
             >
-              {recorderStatus.isConnected ? (
+              {recorderStatus.isReconnecting ? (
+                <>
+                  <RefreshCw className="w-3.5 h-3.5 text-amber-600 animate-spin" />
+                  <span>Reconnecting</span>
+                </>
+              ) : recorderStatus.isConnected ? (
                 <>
                   <Mic className="w-3.5 h-3.5 text-emerald-600" />
                   <span>Audio Live</span>
@@ -481,7 +567,7 @@ export function Copilot({ addInSavedData }: CopilotProps) {
               )}
             </button>
 
-            <div className="flex items-center gap-1.5">
+            <div className="flex items-center gap-1.5 flex-wrap">
               {/* Model Selector */}
               <div className="flex items-center bg-slate-100 p-0.5 rounded-lg border border-slate-200 text-[11px]">
                 <button
@@ -508,14 +594,47 @@ export function Copilot({ addInSavedData }: CopilotProps) {
                 </button>
               </div>
 
-              {/* Auto Answer Toggle */}
-              <div className="flex items-center gap-1 bg-slate-100 px-2 py-1 rounded-lg border border-slate-200">
-                <span className="text-[11px] font-medium text-slate-600">Auto</span>
-                <Switch
-                  checked={autoProcess}
-                  onCheckedChange={setAutoProcess}
-                  className="scale-75 data-[state=checked]:bg-emerald-600"
-                />
+              {/* Smart Wait Mode Selector */}
+              <div
+                className="flex items-center bg-slate-100 p-0.5 rounded-lg border border-slate-200 text-[10px]"
+                title="How long AI waits during interviewer pauses before answering"
+              >
+                <button
+                  type="button"
+                  onClick={() => handleWaitModeChange("fast")}
+                  className={`px-1.5 py-1 rounded-md font-medium transition-all ${
+                    waitMode === "fast"
+                      ? "bg-white text-emerald-700 shadow-sm font-semibold"
+                      : "text-slate-500 hover:text-slate-800"
+                  }`}
+                  title="Fast Auto (~1.1s pause)"
+                >
+                  ⚡1.1s
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleWaitModeChange("balanced")}
+                  className={`px-1.5 py-1 rounded-md font-medium transition-all ${
+                    waitMode === "balanced"
+                      ? "bg-white text-blue-700 shadow-sm font-semibold"
+                      : "text-slate-500 hover:text-slate-800"
+                  }`}
+                  title="Balanced Auto (~2.2s pause — waits for gaps & 2nd questions)"
+                >
+                  ⏳2.2s
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleWaitModeChange("manual")}
+                  className={`px-1.5 py-1 rounded-md font-medium transition-all ${
+                    waitMode === "manual"
+                      ? "bg-white text-amber-700 shadow-sm font-semibold"
+                      : "text-slate-500 hover:text-slate-800"
+                  }`}
+                  title="Manual Trigger Only (Press Answer Now or Ctrl+Enter)"
+                >
+                  ✋Manual
+                </button>
               </div>
 
               {/* Stealth Button */}
@@ -583,9 +702,10 @@ export function Copilot({ addInSavedData }: CopilotProps) {
                   <button
                     type="button"
                     onClick={() => triggerAnswer(activeQuestionText)}
-                    className="text-[11px] font-medium text-blue-600 hover:underline"
+                    className="text-[11px] font-semibold px-2 py-0.5 rounded-md bg-blue-50 text-blue-700 border border-blue-200 hover:bg-blue-100"
+                    title="Trigger answer immediately (Ctrl+Enter)"
                   >
-                    Re-answer ↻
+                    ⚡ Answer Now
                   </button>
                 )}
                 {isLoading && (
@@ -601,9 +721,20 @@ export function Copilot({ addInSavedData }: CopilotProps) {
               </div>
             </div>
             <p className="text-sm font-semibold text-slate-900 leading-snug">
-              {displayQuestion
-                ? `"${displayQuestion}"`
-                : "Connect Audio or type a question below..."}
+              {displayQuestion || liveInterimText ? (
+                <>
+                  {displayQuestion ? `"${displayQuestion}` : ""}
+                  {liveInterimText ? (
+                    <span className="text-slate-400 font-normal">
+                      {displayQuestion ? ` ${liveInterimText}"` : `"${liveInterimText}..."`}
+                    </span>
+                  ) : (
+                    displayQuestion ? `"` : ""
+                  )}
+                </>
+              ) : (
+                "Connect Audio or type a question below..."
+              )}
             </p>
           </div>
 
@@ -715,6 +846,7 @@ export function Copilot({ addInSavedData }: CopilotProps) {
                 <div className="p-2 bg-slate-50 rounded-lg border border-slate-100">
                   <RecorderTranscriber
                     addTextinTranscription={addTextinTranscription}
+                    onSpeechActivity={handleSpeechActivity}
                     onStatusChange={setRecorderStatus}
                   />
                 </div>
