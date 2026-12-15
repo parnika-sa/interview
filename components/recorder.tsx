@@ -80,11 +80,15 @@ export default function RecorderTranscriber({
   const audioContextRef = useRef<AudioContext | null>(null);
   const meterIntervalRef = useRef<NodeJS.Timeout | null>(null);
   const keepAliveIntervalRef = useRef<NodeJS.Timeout | null>(null);
+  const connectTimeoutRef = useRef<NodeJS.Timeout | null>(null);
+  const healthyTimerRef = useRef<NodeJS.Timeout | null>(null);
   const reconnectTimerRef = useRef<NodeJS.Timeout | null>(null);
   const reconnectAttemptsRef = useRef<number>(0);
   const manualStopRef = useRef<boolean>(false);
   const captureModeRef = useRef<"call" | "mic" | null>(null);
-  const pendingBlobsRef = useRef<Blob[]>([]);
+  const sendChainRef = useRef<Promise<void>>(Promise.resolve());
+  const lastChunkSentAtRef = useRef<number>(0);
+  const lastDisconnectReasonRef = useRef<string>("");
   const isListeningRef = useRef(false);
 
   const addTextRef = useRef(addTextinTranscription);
@@ -115,14 +119,26 @@ export default function RecorderTranscriber({
   }, [screenVideoStream, isPreviewMinimized]);
 
   const cleanupTransportOnly = useCallback(() => {
+    if (connectTimeoutRef.current) {
+      clearTimeout(connectTimeoutRef.current);
+      connectTimeoutRef.current = null;
+    }
+    if (healthyTimerRef.current) {
+      clearTimeout(healthyTimerRef.current);
+      healthyTimerRef.current = null;
+    }
     if (keepAliveIntervalRef.current) {
       clearInterval(keepAliveIntervalRef.current);
       keepAliveIntervalRef.current = null;
     }
 
-    if (mediaRecorderRef.current && mediaRecorderRef.current.state !== "inactive") {
+    if (mediaRecorderRef.current) {
       try {
-        mediaRecorderRef.current.stop();
+        mediaRecorderRef.current.ondataavailable = null;
+        mediaRecorderRef.current.onerror = null;
+        if (mediaRecorderRef.current.state !== "inactive") {
+          mediaRecorderRef.current.stop();
+        }
       } catch {}
     }
     mediaRecorderRef.current = null;
@@ -134,7 +150,7 @@ export default function RecorderTranscriber({
       connectionRef.current = null;
     }
 
-    pendingBlobsRef.current = [];
+    sendChainRef.current = Promise.resolve();
     isListeningRef.current = false;
   }, []);
 
@@ -272,7 +288,9 @@ export default function RecorderTranscriber({
 
   const startDeepgramStream = useCallback(
     async (audioStreamToRecord: MediaStream, mode: "call" | "mic") => {
-      // Check track health before opening socket
+      // Clean any prior transport before opening a fresh WebSocket + MediaRecorder
+      cleanupTransportOnly();
+
       const liveAudioTracks = audioStreamToRecord.getAudioTracks().filter((t) => t.readyState === "live");
       if (liveAudioTracks.length === 0) {
         stopRecording();
@@ -284,6 +302,7 @@ export default function RecorderTranscriber({
       captureModeRef.current = mode;
 
       const dgKey = await fetchDeepgramKey();
+      if (manualStopRef.current) return;
       const deepgram = createClient(dgKey);
 
       const connection = deepgram.listen.live({
@@ -293,24 +312,29 @@ export default function RecorderTranscriber({
         smart_format: true,
         punctuate: true,
         diarize: false,
-        utterance_end_ms: 1200,
+        utterance_end_ms: 1000,
         vad_events: true,
-        endpointing: 650,
+        endpointing: 500,
       });
 
       connectionRef.current = connection;
       let socketClosedUnexpectedly = false;
 
-      const connectTimeout = setTimeout(() => {
-        if (!isListeningRef.current && !manualStopRef.current) {
-          socketClosedUnexpectedly = true;
-          cleanupTransportOnly();
-          scheduleReconnect();
+      const clearTimersForSocket = () => {
+        if (connectTimeoutRef.current) {
+          clearTimeout(connectTimeoutRef.current);
+          connectTimeoutRef.current = null;
         }
-      }, 10000);
+        if (healthyTimerRef.current) {
+          clearTimeout(healthyTimerRef.current);
+          healthyTimerRef.current = null;
+        }
+      };
 
-      const scheduleReconnect = () => {
+      const scheduleReconnect = (reason?: string) => {
         if (manualStopRef.current) return;
+        if (reason) lastDisconnectReasonRef.current = reason;
+
         const stream = deepgramInputStreamRef.current;
         const activeMode = captureModeRef.current;
         const hasLiveTrack = stream?.getAudioTracks().some((t) => t.readyState === "live");
@@ -321,14 +345,17 @@ export default function RecorderTranscriber({
           return;
         }
 
-        if (reconnectAttemptsRef.current >= 5) {
+        if (reconnectAttemptsRef.current >= 3) {
+          const detail = lastDisconnectReasonRef.current ? ` (${lastDisconnectReasonRef.current})` : "";
           stopRecording();
-          setErrorMsg("Audio connection lost after multiple retries. Check internet/Deepgram key and reconnect.");
+          setErrorMsg(
+            `Transcription stream disconnected repeatedly${detail}. Check internet/Deepgram credits or try Connect Call Audio.`
+          );
           return;
         }
 
         const attempt = ++reconnectAttemptsRef.current;
-        const delayMs = Math.min(5000, 900 * attempt);
+        const delayMs = Math.min(4000, 1000 * attempt);
         setIsListening(false);
         setIsConnecting(false);
         setIsReconnecting(true);
@@ -339,14 +366,26 @@ export default function RecorderTranscriber({
           if (manualStopRef.current) return;
           startDeepgramStream(stream, activeMode).catch((err) => {
             console.warn("Deepgram reconnect attempt failed:", err);
-            scheduleReconnect();
+            scheduleReconnect(err?.message || "Reconnect failed");
           });
         }, delayMs);
       };
 
+      connectTimeoutRef.current = setTimeout(() => {
+        if (!isListeningRef.current && !manualStopRef.current && !socketClosedUnexpectedly) {
+          socketClosedUnexpectedly = true;
+          cleanupTransportOnly();
+          scheduleReconnect("Connection timed out (18s)");
+        }
+      }, 18000);
+
       connection.on(LiveTranscriptionEvents.Open, () => {
-        clearTimeout(connectTimeout);
-        reconnectAttemptsRef.current = 0;
+        if (connectTimeoutRef.current) {
+          clearTimeout(connectTimeoutRef.current);
+          connectTimeoutRef.current = null;
+        }
+        if (connectionRef.current !== connection || manualStopRef.current) return;
+
         isListeningRef.current = true;
         setIsListening(true);
         setIsConnected(true);
@@ -354,22 +393,71 @@ export default function RecorderTranscriber({
         setIsReconnecting(false);
         setCaptureMode(mode);
         setErrorMsg(null);
+        lastChunkSentAtRef.current = Date.now();
 
-        // Flush any buffered initial chunks with WebM header intact
-        while (pendingBlobsRef.current.length > 0) {
-          const blob = pendingBlobsRef.current.shift();
-          if (blob) {
-            try {
-              connection.send(blob);
-            } catch {}
+        // Only clear retry counter once socket stays healthy for 15s (prevents infinite 5s loops)
+        if (healthyTimerRef.current) clearTimeout(healthyTimerRef.current);
+        healthyTimerRef.current = setTimeout(() => {
+          if (isListeningRef.current && connectionRef.current === connection) {
+            reconnectAttemptsRef.current = 0;
+            lastDisconnectReasonRef.current = "";
           }
+        }, 15000);
+
+        // Start MediaRecorder ONLY AFTER WebSocket is OPEN so the WebM EBML header (0x1A 45 DF A3)
+        // is guaranteed to be the very first bytes received by Deepgram.
+        const mimeType = MediaRecorder.isTypeSupported("audio/webm;codecs=opus")
+          ? "audio/webm;codecs=opus"
+          : MediaRecorder.isTypeSupported("audio/webm")
+          ? "audio/webm"
+          : "";
+
+        try {
+          const recorder = mimeType
+            ? new MediaRecorder(audioStreamToRecord, { mimeType })
+            : new MediaRecorder(audioStreamToRecord);
+
+          recorder.ondataavailable = (e) => {
+            if (!e.data || e.data.size === 0) return;
+            // Serialize Blob->ArrayBuffer conversion so split header chunks (e.g. 1-byte 0x1a + 5KB header) stay in strict order
+            sendChainRef.current = sendChainRef.current
+              .then(async () => {
+                if (!isListeningRef.current || connectionRef.current !== connection) return;
+                const client = connection as any;
+                if (client.getReadyState && client.getReadyState() !== 1) return;
+                const buf = await e.data.arrayBuffer();
+                if (isListeningRef.current && connectionRef.current === connection && (!client.getReadyState || client.getReadyState() === 1)) {
+                  client.send(buf);
+                  lastChunkSentAtRef.current = Date.now();
+                }
+              })
+              .catch(() => {});
+          };
+
+          recorder.onerror = (ev: any) => {
+            console.warn("MediaRecorder error:", ev?.error || ev);
+          };
+
+          recorder.start(250);
+          mediaRecorderRef.current = recorder;
+        } catch (recErr: any) {
+          console.error("Failed to start MediaRecorder:", recErr);
+          stopRecording();
+          setErrorMsg(recErr?.message || "Could not start browser audio recorder.");
+          return;
         }
 
         if (keepAliveIntervalRef.current) clearInterval(keepAliveIntervalRef.current);
         keepAliveIntervalRef.current = setInterval(() => {
           try {
             const client = connectionRef.current as any;
-            if (isListeningRef.current && client && (!client.getReadyState || client.getReadyState() === 1)) {
+            if (
+              isListeningRef.current &&
+              client &&
+              client === connection &&
+              (!client.getReadyState || client.getReadyState() === 1) &&
+              Date.now() - lastChunkSentAtRef.current > 3500
+            ) {
               client.keepAlive();
             }
           } catch {}
@@ -379,6 +467,9 @@ export default function RecorderTranscriber({
       connection.on(LiveTranscriptionEvents.Transcript, (data) => {
         const alt = data?.channel?.alternatives?.[0];
         if (!alt) return;
+
+        // First real transcript confirms healthy session immediately
+        reconnectAttemptsRef.current = 0;
 
         const caption =
           alt.words && alt.words.length > 0
@@ -405,11 +496,10 @@ export default function RecorderTranscriber({
       });
 
       connection.on(LiveTranscriptionEvents.Error, (err: any) => {
-        clearTimeout(connectTimeout);
+        clearTimersForSocket();
         console.error("Deepgram error:", err);
-        if (manualStopRef.current || socketClosedUnexpectedly) return;
-        const msg = String(err?.message || "");
-        // Auth or quota errors shouldn't loop retries silently
+        if (manualStopRef.current || socketClosedUnexpectedly || connectionRef.current !== connection) return;
+        const msg = String(err?.message || "WebSocket error");
         if (msg.includes("401") || msg.includes("402") || msg.includes("403")) {
           stopRecording();
           setErrorMsg(`Deepgram auth/credits error (${msg}). Check Deepgram API key/credits.`);
@@ -417,49 +507,21 @@ export default function RecorderTranscriber({
         }
         socketClosedUnexpectedly = true;
         cleanupTransportOnly();
-        scheduleReconnect();
+        scheduleReconnect(msg);
       });
 
-      connection.on(LiveTranscriptionEvents.Close, () => {
-        clearTimeout(connectTimeout);
+      connection.on(LiveTranscriptionEvents.Close, (ev: any) => {
+        clearTimersForSocket();
         isListeningRef.current = false;
         setIsListening(false);
         setIsConnecting(false);
-        if (!manualStopRef.current && !socketClosedUnexpectedly) {
+        const closeDetail = ev?.code ? `code ${ev.code}${ev.reason ? `: ${ev.reason}` : ""}` : "connection closed";
+        if (!manualStopRef.current && !socketClosedUnexpectedly && connectionRef.current === connection) {
           socketClosedUnexpectedly = true;
           cleanupTransportOnly();
-          scheduleReconnect();
+          scheduleReconnect(closeDetail);
         }
       });
-
-      // Fresh MediaRecorder on every WebSocket session so WebM EBML header always starts cleanly
-      const mimeType = MediaRecorder.isTypeSupported("audio/webm;codecs=opus")
-        ? "audio/webm;codecs=opus"
-        : MediaRecorder.isTypeSupported("audio/webm")
-        ? "audio/webm"
-        : "";
-
-      const recorder = mimeType
-        ? new MediaRecorder(audioStreamToRecord, { mimeType })
-        : new MediaRecorder(audioStreamToRecord);
-
-      recorder.ondataavailable = (e) => {
-        if (e.data && e.data.size > 0) {
-          if (isListeningRef.current && connectionRef.current) {
-            try {
-              connectionRef.current.send(e.data);
-            } catch {}
-          } else {
-            pendingBlobsRef.current.push(e.data);
-            if (pendingBlobsRef.current.length > 20) {
-              pendingBlobsRef.current.shift();
-            }
-          }
-        }
-      };
-
-      recorder.start(250);
-      mediaRecorderRef.current = recorder;
     },
     [cleanupTransportOnly, stopRecording]
   );
